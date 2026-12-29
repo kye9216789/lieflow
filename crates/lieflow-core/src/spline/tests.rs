@@ -1,4 +1,7 @@
-use rtgeomdl_basis::basis::{ders_basis_funs, find_span, Side};
+use rtgeomdl_basis::basis::{basis_funs, ders_basis_funs, find_span, find_span_side, Side};
+use rtgeomdl_basis::knot::generate_uniform;
+
+use crate::spline::cumulative::{basis_funs_with_scratch, ders_basis_funs_with_scratch};
 
 use crate::lie::mat::{mat3_mul, mat3_sub, mat4_mul, mat6_mul_vec};
 use crate::lie::se3::SE3;
@@ -766,5 +769,111 @@ fn high_degree_above_stack_limit_matches_workspace() {
             .eval_jet_with_workspace(u, 3, Side::Right, &mut ws)
             .unwrap();
         assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn high_degree_fallback_matches_upstream_basis_and_ders() {
+    for &p in &[17usize, 18, 34] {
+        let count = p + 2;
+        let knots = generate_uniform(p, count).unwrap();
+        let n = count - 1;
+        let span_left = find_span_side(n, p, 0.5, &knots, Side::Left).unwrap();
+        let stride = p + 1;
+        let mut basis_got = vec![0.0; stride];
+        let mut left = vec![0.0; stride];
+        let mut right = vec![0.0; stride];
+        basis_funs_with_scratch(
+            span_left,
+            0.5,
+            p,
+            &knots,
+            &mut basis_got,
+            &mut left,
+            &mut right,
+        );
+        let basis_ref = basis_funs(span_left, 0.5, p, &knots).unwrap();
+        for (j, (&got, &expected)) in basis_got.iter().zip(basis_ref.iter()).enumerate() {
+            let tol = 16.0 * EPS * expected.abs().max(1.0);
+            assert!(
+                (got - expected).abs() <= tol,
+                "p={p} Side::Left basis[{j}]: got={got} expected={expected} diff={:e} tol={tol:e}",
+                (got - expected).abs()
+            );
+        }
+
+        let lower_knots = &knots[1..knots.len() - 1];
+        let p_lo = p - 1;
+        let lo_stride = p;
+        let order_lo = 3usize;
+        let mut ders_got = vec![0.0; (order_lo + 1) * lo_stride];
+        let mut ndu = vec![0.0; lo_stride * lo_stride];
+        let mut a0 = vec![0.0; lo_stride];
+        let mut a1 = vec![0.0; lo_stride];
+        ders_basis_funs_with_scratch(
+            span_left - 1,
+            0.5,
+            p_lo,
+            order_lo,
+            lower_knots,
+            &mut ders_got,
+            &mut left[..lo_stride],
+            &mut right[..lo_stride],
+            &mut ndu,
+            &mut a0,
+            &mut a1,
+        );
+        let ders_ref = ders_basis_funs(span_left - 1, 0.5, p_lo, order_lo, lower_knots).unwrap();
+        for (idx, (&got, &expected)) in ders_got.iter().zip(ders_ref.iter()).enumerate() {
+            let tol = 16.0 * EPS * expected.abs().max(1.0);
+            assert!(
+                (got - expected).abs() <= tol,
+                "p={p} Side::Left ders[{idx}]: got={got} expected={expected} diff={:e} tol={tol:e}",
+                (got - expected).abs()
+            );
+        }
+
+        let mut fm_knots = Vec::with_capacity(3 * (p + 1));
+        fm_knots.extend(std::iter::repeat_n(0.0, p + 1));
+        fm_knots.extend(std::iter::repeat_n(0.5, p + 1));
+        fm_knots.extend(std::iter::repeat_n(1.0, p + 1));
+        let fm_n = 2 * (p + 1) - 1;
+        let fm_lower_knots = &fm_knots[1..fm_knots.len() - 1];
+        for &side in &[Side::Left, Side::Right] {
+            for &u in &[0.25, 0.5, 0.75] {
+                let sp = find_span_side(fm_n, p, u, &fm_knots, side).unwrap();
+                basis_funs_with_scratch(sp, u, p, &fm_knots, &mut basis_got, &mut left, &mut right);
+                let b_ref = basis_funs(sp, u, p, &fm_knots).unwrap();
+                for (j, (&got, &expected)) in basis_got.iter().zip(b_ref.iter()).enumerate() {
+                    let tol = 16.0 * EPS * expected.abs().max(1.0);
+                    assert!(
+                        (got - expected).abs() <= tol,
+                        "full-mult p={p} side={side:?} u={u} basis[{j}]: got={got} expected={expected}"
+                    );
+                }
+
+                ders_basis_funs_with_scratch(
+                    sp - 1,
+                    u,
+                    p_lo,
+                    order_lo,
+                    fm_lower_knots,
+                    &mut ders_got,
+                    &mut left[..lo_stride],
+                    &mut right[..lo_stride],
+                    &mut ndu,
+                    &mut a0,
+                    &mut a1,
+                );
+                let d_ref = ders_basis_funs(sp - 1, u, p_lo, order_lo, fm_lower_knots).unwrap();
+                for (idx, (&got, &expected)) in ders_got.iter().zip(d_ref.iter()).enumerate() {
+                    let tol = 16.0 * EPS * expected.abs().max(1.0);
+                    assert!(
+                        (got - expected).abs() <= tol,
+                        "full-mult p={p} side={side:?} u={u} ders[{idx}]: got={got} expected={expected}"
+                    );
+                }
+            }
+        }
     }
 }

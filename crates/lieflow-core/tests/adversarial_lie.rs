@@ -1049,6 +1049,18 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 Err(LieError::Basis(BasisError::InvalidRange { .. }))
             ));
 
+            let malformed_indptr_csr = CsrMatrix {
+                data: Vec::new(),
+                indices: Vec::new(),
+                indptr: vec![0, usize::MAX],
+                nrows: 1,
+                ncols: 1,
+            };
+            assert!(matches!(
+                csr_to_faer_csc(&malformed_indptr_csr),
+                Err(LieError::Basis(BasisError::InvalidRange { .. }))
+            ));
+
             for &huge_ncols in &[
                 isize::MAX as usize,
                 (isize::MAX as usize) / std::mem::size_of::<usize>() + 1,

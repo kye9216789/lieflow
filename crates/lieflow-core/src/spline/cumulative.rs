@@ -21,6 +21,9 @@ pub struct SplineWorkspace<'a> {
     basis_buf: Vec<f64>,
     left_buf: Vec<f64>,
     right_buf: Vec<f64>,
+    ndu_buf: Vec<f64>,
+    a0_buf: Vec<f64>,
+    a1_buf: Vec<f64>,
     ders_lower: Vec<f64>,
     cum: Vec<f64>,
 }
@@ -53,6 +56,9 @@ impl Clone for SplineWorkspace<'_> {
             basis_buf: self.basis_buf.clone(),
             left_buf: self.left_buf.clone(),
             right_buf: self.right_buf.clone(),
+            ndu_buf: self.ndu_buf.clone(),
+            a0_buf: self.a0_buf.clone(),
+            a1_buf: self.a1_buf.clone(),
             ders_lower: self.ders_lower.clone(),
             cum: self.cum.clone(),
         }
@@ -94,6 +100,20 @@ impl<'a> SplineWorkspace<'a> {
         } else {
             (None, 0)
         };
+        let (left_buf, right_buf, ndu_buf, a0_buf, a1_buf) = if degree > STACK_DEGREE_LIMIT {
+            let ndu_len = stride
+                .checked_mul(stride)
+                .ok_or(LieError::InvalidDegree { degree })?;
+            (
+                vec![0.0; stride],
+                vec![0.0; stride],
+                vec![0.0; ndu_len],
+                vec![0.0; stride],
+                vec![0.0; stride],
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
         Ok(Self {
             knots,
             degree,
@@ -101,8 +121,11 @@ impl<'a> SplineWorkspace<'a> {
             basis,
             basis_lower,
             basis_buf: vec![0.0; stride],
-            left_buf: vec![0.0; stride],
-            right_buf: vec![0.0; stride],
+            left_buf,
+            right_buf,
+            ndu_buf,
+            a0_buf,
+            a1_buf,
             ders_lower: vec![0.0; ders_lower_len],
             cum: vec![0.0; cum_len],
         })
@@ -152,8 +175,20 @@ impl<'a> SplineWorkspace<'a> {
             let _ = self
                 .basis
                 .basis_funs_into(u, &mut self.basis_buf[..stride])?;
-        } else {
+        } else if degree <= STACK_DEGREE_LIMIT {
+            let mut left = [0.0; STACK_DEGREE_LIMIT + 1];
+            let mut right = [0.0; STACK_DEGREE_LIMIT + 1];
             basis_funs_into(
+                span,
+                u,
+                degree,
+                knots,
+                &mut self.basis_buf[..stride],
+                &mut left[..stride],
+                &mut right[..stride],
+            )?;
+        } else {
+            basis_funs_with_scratch(
                 span,
                 u,
                 degree,
@@ -161,7 +196,7 @@ impl<'a> SplineWorkspace<'a> {
                 &mut self.basis_buf[..stride],
                 &mut self.left_buf[..stride],
                 &mut self.right_buf[..stride],
-            )?;
+            );
         }
         suffix_sum_order0(degree, &self.basis_buf[..stride], &mut self.cum[..stride]);
 
@@ -171,25 +206,13 @@ impl<'a> SplineWorkspace<'a> {
             } else {
                 let order_lo = max_order - 1;
                 let lower_req = max_order * degree;
-                if use_workspace_span {
-                    if let Some(lower_ws) = self.basis_lower.as_mut() {
-                        let _ = lower_ws.ders_basis_funs_into(
-                            u,
-                            order_lo,
-                            &mut self.ders_lower[..lower_req],
-                        )?;
-                    } else {
-                        let lower_knots = &knots[1..knots.len() - 1];
-                        ders_basis_funs_into(
-                            span - 1,
-                            u,
-                            degree - 1,
-                            order_lo,
-                            lower_knots,
-                            &mut self.ders_lower[..lower_req],
-                        )?;
-                    }
-                } else {
+                if let (true, Some(lower_ws)) = (use_workspace_span, self.basis_lower.as_mut()) {
+                    let _ = lower_ws.ders_basis_funs_into(
+                        u,
+                        order_lo,
+                        &mut self.ders_lower[..lower_req],
+                    )?;
+                } else if degree - 1 <= STACK_DEGREE_LIMIT {
                     let lower_knots = &knots[1..knots.len() - 1];
                     ders_basis_funs_into(
                         span - 1,
@@ -199,6 +222,21 @@ impl<'a> SplineWorkspace<'a> {
                         lower_knots,
                         &mut self.ders_lower[..lower_req],
                     )?;
+                } else {
+                    let lower_knots = &knots[1..knots.len() - 1];
+                    ders_basis_funs_with_scratch(
+                        span - 1,
+                        u,
+                        degree - 1,
+                        order_lo,
+                        lower_knots,
+                        &mut self.ders_lower[..lower_req],
+                        &mut self.left_buf[..degree],
+                        &mut self.right_buf[..degree],
+                        &mut self.ndu_buf[..degree * degree],
+                        &mut self.a0_buf[..degree],
+                        &mut self.a1_buf[..degree],
+                    );
                 }
                 scale_telescoping_ders(
                     span,
@@ -212,6 +250,187 @@ impl<'a> SplineWorkspace<'a> {
         }
 
         Ok(&self.cum[..required])
+    }
+}
+
+#[inline]
+fn safe_knot_ratios(u: f64, k_left: f64, k_right: f64) -> (f64, f64) {
+    let d = k_right - k_left;
+    if d == 0.0 {
+        return (0.0, 0.0);
+    }
+    if d.is_finite() {
+        let dl = u - k_left;
+        let dr = k_right - u;
+        if dl.is_finite() && dr.is_finite() {
+            return (dr / d, dl / d);
+        }
+    }
+    let hl = 0.5 * k_left;
+    let hr = 0.5 * k_right;
+    let hu = 0.5 * u;
+    let hd = hr - hl;
+    if hd == 0.0 || !hd.is_finite() {
+        (0.0, 0.0)
+    } else {
+        ((hr - hu) / hd, (hu - hl) / hd)
+    }
+}
+
+#[inline]
+fn safe_div_knot_span(num: f64, k_left: f64, k_right: f64) -> f64 {
+    let d = k_right - k_left;
+    if d == 0.0 {
+        return 0.0;
+    }
+    if d.is_finite() {
+        num / d
+    } else {
+        let hd = 0.5 * k_right - 0.5 * k_left;
+        if hd == 0.0 || !hd.is_finite() {
+            0.0
+        } else {
+            (0.5 * num) / hd
+        }
+    }
+}
+
+pub(crate) fn basis_funs_with_scratch(
+    span: usize,
+    u: f64,
+    degree: usize,
+    knots: &[f64],
+    basis: &mut [f64],
+    left: &mut [f64],
+    right: &mut [f64],
+) {
+    basis[0] = 1.0;
+    for j in 1..=degree {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let k_left = knots[span + r + 1 - j];
+            let k_right = knots[span + r + 1];
+            let d = k_right - k_left;
+            let (next_r, next_saved) = if d == 0.0 {
+                (saved, 0.0)
+            } else if d.is_finite() && left[j - r].is_finite() && right[r + 1].is_finite() {
+                let temp = basis[r] / d;
+                (saved + right[r + 1] * temp, left[j - r] * temp)
+            } else {
+                let (wr, wl) = safe_knot_ratios(u, k_left, k_right);
+                let old = basis[r];
+                (saved + old * wr, old * wl)
+            };
+            basis[r] = next_r;
+            saved = next_saved;
+        }
+        basis[j] = saved;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ders_basis_funs_with_scratch(
+    span: usize,
+    u: f64,
+    degree: usize,
+    order: usize,
+    knots: &[f64],
+    ders: &mut [f64],
+    left: &mut [f64],
+    right: &mut [f64],
+    ndu: &mut [f64],
+    a0: &mut [f64],
+    a1: &mut [f64],
+) {
+    let stride = degree + 1;
+    let du = order.min(degree);
+    if order > degree {
+        ders[(du + 1) * stride..].fill(0.0);
+    }
+
+    ndu[0] = 1.0;
+    for j in 1..=degree {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let k_left = knots[span + r + 1 - j];
+            let k_right = knots[span + r + 1];
+            let d = k_right - k_left;
+            let (next_val, next_saved) = if d == 0.0 {
+                (saved, 0.0)
+            } else if d.is_finite() && left[j - r].is_finite() && right[r + 1].is_finite() {
+                let temp = ndu[r * stride + (j - 1)] / d;
+                (saved + right[r + 1] * temp, left[j - r] * temp)
+            } else {
+                let (wr, wl) = safe_knot_ratios(u, k_left, k_right);
+                let old = ndu[r * stride + (j - 1)];
+                (saved + old * wr, old * wl)
+            };
+            ndu[r * stride + j] = next_val;
+            saved = next_saved;
+        }
+        ndu[j * stride + j] = saved;
+    }
+
+    for j in 0..=degree {
+        ders[j] = ndu[j * stride + degree];
+    }
+    if du == 0 {
+        return;
+    }
+
+    let (mut prev, mut curr) = (&mut a0[..stride], &mut a1[..stride]);
+    for r in 0..=degree {
+        prev[0] = 1.0;
+
+        for k in 1..=du {
+            let mut d = 0.0;
+            let rk = r as isize - k as isize;
+            let pk = degree as isize - k as isize;
+            let pk_u = pk as usize;
+            let span_deg = pk_u + 1;
+            let fac_k = span_deg as f64;
+
+            if r >= k {
+                let rk_u = rk as usize;
+                let k_left = knots[span + rk_u + 1 - span_deg];
+                let k_right = knots[span + rk_u + 1];
+                let val = safe_div_knot_span(prev[0] * fac_k, k_left, k_right);
+                curr[0] = val;
+                d = val * ndu[rk_u * stride + pk_u];
+            }
+
+            let j1 = if rk >= -1 { 1usize } else { (-rk) as usize };
+            let j2 = if (r as isize - 1) <= pk {
+                k - 1
+            } else {
+                degree - r
+            };
+
+            for j in j1..=j2 {
+                let idx = (rk + j as isize) as usize;
+                let k_left = knots[span + idx + 1 - span_deg];
+                let k_right = knots[span + idx + 1];
+                let diff = (prev[j] - prev[j - 1]) * fac_k;
+                let val = safe_div_knot_span(diff, k_left, k_right);
+                curr[j] = val;
+                d += val * ndu[idx * stride + pk_u];
+            }
+
+            if r <= pk_u {
+                let k_left = knots[span + r + 1 - span_deg];
+                let k_right = knots[span + r + 1];
+                let val = safe_div_knot_span(-prev[k - 1] * fac_k, k_left, k_right);
+                curr[k] = val;
+                d += val * ndu[r * stride + pk_u];
+            }
+
+            ders[k * stride + r] = d;
+            std::mem::swap(&mut prev, &mut curr);
+        }
     }
 }
 

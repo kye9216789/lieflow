@@ -273,6 +273,91 @@ fn phase2_spline_evaluation_zero_allocations() {
         hi_allocs, 0,
         "degree {high_deg} workspace path: expected zero heap allocations, observed {hi_allocs}"
     );
+
+    for &p in &[17usize, 18, 34] {
+        let count = p + 2;
+        let r_poses: Vec<SO3> = (0..count)
+            .map(|i| {
+                let f = i as f64 * 0.05;
+                SO3::exp(&[0.1 * f.sin(), -0.1 * f.cos(), 0.05 * f]).unwrap()
+            })
+            .collect();
+        let t_poses: Vec<SE3> = r_poses
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let f = i as f64 * 0.05;
+                SE3::from_rot_trans(r, [f, -0.2 * f, 0.1 * f]).unwrap()
+            })
+            .collect();
+        let sp_r = SO3Spline::uniform_clamped(p, r_poses).unwrap();
+        let sp_t = SE3Spline::uniform_clamped(p, t_poses).unwrap();
+        let mut ws_r = sp_r.workspace().unwrap();
+        let mut ws_t = sp_t.workspace().unwrap();
+        let left_allocs = count_allocations(|| {
+            for order in 0..=3 {
+                let _jr = black_box(
+                    sp_r.eval_jet_with_workspace(0.5, order, Side::Left, &mut ws_r)
+                        .unwrap(),
+                );
+                let _jt = black_box(
+                    sp_t.eval_jet_with_workspace(0.5, order, Side::Left, &mut ws_t)
+                        .unwrap(),
+                );
+            }
+        });
+        assert_eq!(
+            left_allocs, 0,
+            "degree {p} Side::Left interior knot: expected zero heap allocations, observed {left_allocs}"
+        );
+    }
+
+    let full_mult_p = 18usize;
+    let mut full_mult_knots = Vec::with_capacity(3 * (full_mult_p + 1));
+    full_mult_knots.extend(std::iter::repeat_n(0.0, full_mult_p + 1));
+    full_mult_knots.extend(std::iter::repeat_n(0.5, full_mult_p + 1));
+    full_mult_knots.extend(std::iter::repeat_n(1.0, full_mult_p + 1));
+    let fm_count = 2 * (full_mult_p + 1);
+    let fm_r_poses: Vec<SO3> = (0..fm_count)
+        .map(|i| {
+            let f = i as f64 * 0.04;
+            SO3::exp(&[0.1 * f.sin(), -0.1 * f.cos(), 0.05 * f]).unwrap()
+        })
+        .collect();
+    let fm_t_poses: Vec<SE3> = fm_r_poses
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            let f = i as f64 * 0.04;
+            SE3::from_rot_trans(r, [f, -0.2 * f, 0.1 * f]).unwrap()
+        })
+        .collect();
+    let fm_sp_r = SO3Spline::new(full_mult_p, full_mult_knots.clone(), fm_r_poses).unwrap();
+    let fm_sp_t = SE3Spline::new(full_mult_p, full_mult_knots, fm_t_poses).unwrap();
+    let mut fm_ws_r = fm_sp_r.workspace().unwrap();
+    let mut fm_ws_t = fm_sp_t.workspace().unwrap();
+    let fm_allocs = count_allocations(|| {
+        for &side in &[Side::Left, Side::Right] {
+            for &u in &[0.25, 0.5] {
+                for order in 0..=3 {
+                    let _jr = black_box(
+                        fm_sp_r
+                            .eval_jet_with_workspace(u, order, side, &mut fm_ws_r)
+                            .unwrap(),
+                    );
+                    let _jt = black_box(
+                        fm_sp_t
+                            .eval_jet_with_workspace(u, order, side, &mut fm_ws_t)
+                            .unwrap(),
+                    );
+                }
+            }
+        }
+    });
+    assert_eq!(
+        fm_allocs, 0,
+        "degree {full_mult_p} full-multiplicity interior knot: expected zero heap allocations, observed {fm_allocs}"
+    );
 }
 
 #[cfg(feature = "diff")]
@@ -543,5 +628,161 @@ fn phase3_diff_zero_allocations() {
     assert_eq!(
         large_allocs, 0,
         "diff large batch m={large_m}: expected zero heap allocations, observed {large_allocs}"
+    );
+
+    let cot_r = SO3JetCotangent {
+        pose: [0.3, -0.2, 0.1],
+        vel: [0.2, 0.4, -0.1],
+        acc: [-0.1, 0.2, 0.3],
+        jerk: [0.1, -0.3, 0.2],
+    };
+    let cot_t = SE3JetCotangent {
+        pose: [0.3, -0.2, 0.1, 0.2, -0.1, 0.3],
+        vel: [0.2, 0.4, -0.1, -0.2, 0.1, 0.2],
+        acc: [-0.1, 0.2, 0.3, 0.1, 0.3, -0.2],
+        jerk: [0.1, -0.3, 0.2, 0.2, -0.2, 0.1],
+    };
+
+    for &p in &[17usize, 18, 34] {
+        let n_ctrl = p + 2;
+        let r_poses: Vec<SO3> = (0..n_ctrl)
+            .map(|i| {
+                let f = i as f64 * 0.05;
+                SO3::exp(&[0.1 * f.sin(), -0.1 * f.cos(), 0.05 * f]).unwrap()
+            })
+            .collect();
+        let t_poses: Vec<SE3> = r_poses
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let f = i as f64 * 0.05;
+                SE3::from_rot_trans(r, [f, -0.2 * f, 0.1 * f]).unwrap()
+            })
+            .collect();
+        let sp_r = SO3Spline::uniform_clamped(p, r_poses).unwrap();
+        let sp_t = SE3Spline::uniform_clamped(p, t_poses).unwrap();
+        let mut ws_r = sp_r.diff_workspace().unwrap();
+        let mut ws_t = sp_t.diff_workspace().unwrap();
+        let d_ctrl_r = vec![[0.05, -0.03, 0.04]; n_ctrl];
+        let d_ctrl_t = vec![[0.05, -0.03, 0.04, 0.02, -0.01, 0.03]; n_ctrl];
+        let mut bar_r = vec![[0.0; 3]; p + 1];
+        let mut bar_t = vec![[0.0; 6]; p + 1];
+
+        let left_diff_allocs = count_allocations(|| {
+            for order in 0..=3 {
+                let _jvp_r = black_box(
+                    sp_r.jvp_jet_with_workspace(0.5, order, Side::Left, &d_ctrl_r, 0.7, &mut ws_r)
+                        .unwrap(),
+                );
+                let _jvp_t = black_box(
+                    sp_t.jvp_jet_with_workspace(0.5, order, Side::Left, &d_ctrl_t, 0.7, &mut ws_t)
+                        .unwrap(),
+                );
+                let _vjp_r = black_box(
+                    sp_r.vjp_jet_active_with_workspace_into(
+                        0.5,
+                        order,
+                        Side::Left,
+                        &cot_r,
+                        &mut bar_r,
+                        &mut ws_r,
+                    )
+                    .unwrap(),
+                );
+                let _vjp_t = black_box(
+                    sp_t.vjp_jet_active_with_workspace_into(
+                        0.5,
+                        order,
+                        Side::Left,
+                        &cot_t,
+                        &mut bar_t,
+                        &mut ws_t,
+                    )
+                    .unwrap(),
+                );
+            }
+            black_box((&bar_r, &bar_t));
+        });
+        assert_eq!(
+            left_diff_allocs, 0,
+            "diff degree {p} Side::Left interior knot: expected zero heap allocations, observed {left_diff_allocs}"
+        );
+    }
+
+    let full_mult_p = 18usize;
+    let mut full_mult_knots = Vec::with_capacity(3 * (full_mult_p + 1));
+    full_mult_knots.extend(std::iter::repeat_n(0.0, full_mult_p + 1));
+    full_mult_knots.extend(std::iter::repeat_n(0.5, full_mult_p + 1));
+    full_mult_knots.extend(std::iter::repeat_n(1.0, full_mult_p + 1));
+    let fm_count = 2 * (full_mult_p + 1);
+    let fm_r_poses: Vec<SO3> = (0..fm_count)
+        .map(|i| {
+            let f = i as f64 * 0.04;
+            SO3::exp(&[0.1 * f.sin(), -0.1 * f.cos(), 0.05 * f]).unwrap()
+        })
+        .collect();
+    let fm_t_poses: Vec<SE3> = fm_r_poses
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            let f = i as f64 * 0.04;
+            SE3::from_rot_trans(r, [f, -0.2 * f, 0.1 * f]).unwrap()
+        })
+        .collect();
+    let fm_sp_r = SO3Spline::new(full_mult_p, full_mult_knots.clone(), fm_r_poses).unwrap();
+    let fm_sp_t = SE3Spline::new(full_mult_p, full_mult_knots, fm_t_poses).unwrap();
+    let mut fm_ws_r = fm_sp_r.diff_workspace().unwrap();
+    let mut fm_ws_t = fm_sp_t.diff_workspace().unwrap();
+    let fm_d_r = vec![[0.05, -0.03, 0.04]; fm_count];
+    let fm_d_t = vec![[0.05, -0.03, 0.04, 0.02, -0.01, 0.03]; fm_count];
+    let mut fm_bar_r = vec![[0.0; 3]; full_mult_p + 1];
+    let mut fm_bar_t = vec![[0.0; 6]; full_mult_p + 1];
+
+    let fm_diff_allocs = count_allocations(|| {
+        for &side in &[Side::Left, Side::Right] {
+            for &u in &[0.25, 0.5] {
+                for order in 0..=3 {
+                    let _jvp_r = black_box(
+                        fm_sp_r
+                            .jvp_jet_with_workspace(u, order, side, &fm_d_r, 0.7, &mut fm_ws_r)
+                            .unwrap(),
+                    );
+                    let _jvp_t = black_box(
+                        fm_sp_t
+                            .jvp_jet_with_workspace(u, order, side, &fm_d_t, 0.7, &mut fm_ws_t)
+                            .unwrap(),
+                    );
+                    let _vjp_r = black_box(
+                        fm_sp_r
+                            .vjp_jet_active_with_workspace_into(
+                                u,
+                                order,
+                                side,
+                                &cot_r,
+                                &mut fm_bar_r,
+                                &mut fm_ws_r,
+                            )
+                            .unwrap(),
+                    );
+                    let _vjp_t = black_box(
+                        fm_sp_t
+                            .vjp_jet_active_with_workspace_into(
+                                u,
+                                order,
+                                side,
+                                &cot_t,
+                                &mut fm_bar_t,
+                                &mut fm_ws_t,
+                            )
+                            .unwrap(),
+                    );
+                }
+            }
+        }
+        black_box((&fm_bar_r, &fm_bar_t));
+    });
+    assert_eq!(
+        fm_diff_allocs, 0,
+        "diff degree {full_mult_p} full-multiplicity interior knot: expected zero heap allocations, observed {fm_diff_allocs}"
     );
 }
