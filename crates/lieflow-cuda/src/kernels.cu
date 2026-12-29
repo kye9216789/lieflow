@@ -238,16 +238,47 @@ TT D X<T> pose_bar(Pose<T> g, T *out, int d) {
   w = w + (v * g.r - cross(g.q, v) - g.q * out[30]) * T(.5);
   return {d == 6 ? g.inv().rot(read3(out + 9)) : V<T>{}, w};
 }
+template <class T, bool back>
+D void r3_bspline(Config c, Buffers<T> b, int i, int base, Basis<T> *coeff) {
+  T *out = b.out + 12 * i;
+  T gu = 0;
+  V<T> rows[4] = {};
+  for (int j = 0; j <= c.p; j++) {
+    V<T> x = read3(b.delta + 3 * (base + j)), grad = {};
+    if (!isfinite(x.x) || !isfinite(x.y) || !isfinite(x.z))
+      atomicOr(b.status, 1u);
+    for (int r = 0; r <= c.order; r++) {
+      T w = (j ? coeff[j-1].l[r] : T(r == 0)) - (j < c.p ? coeff[j].l[r] : 0);
+      if (back) {
+        T dw = (j ? coeff[j-1].l[r+1] : 0) - (j < c.p ? coeff[j].l[r+1] : 0);
+        auto bar = read3(out + 3*r);
+        grad = grad + bar * w;
+        gu += dot(bar, x) * dw;
+      } else {
+        rows[r] = rows[r] + x * w;
+      }
+    }
+    if (back) grad.add(b.gd + 3 * (base + j));
+  }
+  if (back) {
+    b.gu[i] = gu;
+    if (!isfinite(gu)) atomicOr(b.status, 4u);
+  } else {
+    for (int r = 0; r < 4; r++) rows[r].save(out + 3*r);
+    for (int j = 0; j < 12; j++) if (!isfinite(out[j])) atomicOr(b.status, 4u);
+  }
+}
 template <class T, bool back> D void samples(Config c, Buffers<T> b, int i) {
   if (i >= c.batch * c.m)
     return;
   int lane = i / c.m;
-  auto k = b.k + (c.kbatch ? lane * (c.n + c.p + 1) : 0);
+  auto k = b.k + ((c.kbatch & 1) ? lane * (c.n + c.p + 1) : 0);
   T u = b.u[i];
-  auto out = b.out + 34 * i;
+  int width = c.d ? 34 : 12;
+  auto out = b.out + width * i;
   if (back) {
     bool active = false;
-    for (int j = 0; j < 34; j++)
+    for (int j = 0; j < width; j++)
       active |= out[j] != 0;
     if (!active) {
       b.gu[i] = 0;
@@ -263,22 +294,25 @@ template <class T, bool back> D void samples(Config c, Buffers<T> b, int i) {
     if (back)
       b.gu[i] = 0;
     else
-      for (int j = 0; j < 34; j++)
+      for (int j = 0; j < width; j++)
         out[j] = T(nan(""));
     return;
   }
+  bool take_right = u == k[c.p] || (!(c.kbatch & 2) && u != k[c.n]);
   int low = c.p, high = c.n;
   while (low + 1 < high) {
     int mid = (low + high) / 2;
-    if (k[mid] < u || (k[mid] == u && u != k[c.n]))
+    if (k[mid] < u || (k[mid] == u && take_right))
       low = mid;
     else
       high = mid;
   }
   int start = low - c.p, base = lane * c.n + start;
-  auto omega = b.omega + base - lane;
+
   Basis<T> coeff[8] = {};
   basis(k + start, u, c.p, c.order + int(back), coeff);
+  if (!c.d) return r3_bspline<T, back>(c,b,i,base,coeff);
+  auto omega = b.omega + base - lane;
   Pose<T> g = b.ctrl[base];
   X<T> vel = {}, acc = {}, jerk = {};
   Stage<T> tape[8];
@@ -308,7 +342,7 @@ template <class T, bool back> D void samples(Config c, Buffers<T> b, int i) {
     (c.order >= 3 ? jerk : X<T>{}).save(out + 24, 6);
     out[30] = g.r;
     g.q.save(out + 31);
-    for (int j = 0; j < 34; j++)
+    for (int j = 0; j < width; j++)
       if (!isfinite(out[j]))
         atomicOr(b.status, 4u);
     return;

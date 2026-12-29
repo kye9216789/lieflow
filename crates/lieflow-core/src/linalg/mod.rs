@@ -114,3 +114,23 @@ pub fn csr_to_faer_csc(csr: &CsrMatrix) -> Result<SparseColMat<usize, f64>, LieE
         SymbolicSparseColMat::new_checked(csr.nrows, csr.ncols, col_ptrs, None, row_indices);
     Ok(SparseColMat::new(symbolic, values))
 }
+
+pub(crate) type DenseMatrix = Mat<f64>;
+pub(crate) fn solve_translation_lsq(
+    a: &DenseMatrix,
+    b: &DenseMatrix,
+) -> Result<DenseMatrix, LieError> {
+    use faer::linalg::solvers::SolveLstsq;
+    let (m, free) = (a.nrows(), a.ncols());
+    let solution = if free > 0 {
+        let qr = a.col_piv_qr();
+        let threshold = f64::EPSILON * m as f64 * qr.R()[(0, 0)].abs();
+        if (0..free).any(|i| qr.R()[(i, i)].abs() <= threshold) {
+            return Err(LieError::InvalidDomain);
+        }
+        qr.solve_lstsq(b)
+    } else {
+        Mat::zeros(0, 3)
+    };
+    Ok(solution)
+}

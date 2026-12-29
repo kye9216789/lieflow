@@ -125,6 +125,21 @@ grad_delta, grad_u = jax.grad(loss_fn, argnums=(0, 1))(
 )
 ```
 
+### Split translation and rotation
+
+`SplitSE3Spline` uses the same scalar-first pose rows as `SE3Spline` (`qw, qx, qy, qz, px, py, pz`). The rotation follows the cumulative SO(3) spline. Translation follows a Euclidean B-spline with the same knots. A control perturbation adds its first three components directly to the position and applies its last three as a right rotation increment. The split pose Jacobian uses this same convention.
+
+```python
+knots = lieflow.uniform_clamped_knots(3, len(ctrl), t0=0.0, t1=1.5)
+split = lieflow.SplitSE3Spline(3, knots, ctrl)
+sample = split.eval_jets([0.25, 0.75], frame="world")
+vertical_speed = sample.vel[:, 2]
+```
+
+The default `body` frame uses body twists. The `world` frame gives Cartesian velocity and world angular velocity. The `spatial` frame gives the spatial twist, whose linear part is Cartesian velocity minus the cross product of world angular velocity and position. Acceleration and jerk differentiate the chosen velocity. All evaluators keep their original tuple lengths and zero-fill unused derivative slots.
+
+PyTorch and JAX expose `split_se3_eval_jets` and `chronopath_split_se3_jets`. Use `side="left"` to take left limits at interior knots. ChronoPath results expose `rot`, `trans`, `xi_s`, `xi_ss`, and optionally `xi_sss` and `pose_quat`. Positional unpacking still works. JAX distinguishes named tuples from plain tuples in pytrees. For a pullback obtained from `values, pullback = jax.vjp(fn, ...)`, pass `pullback(type(values)(*cotangents))`.
+
 ## Benchmarks (Apple M1 Pro, `criterion 0.8.2`)
 
 Measured on Apple M1 Pro (10-core: 8P + 2E, `arm64`), Rust `1.90.0`, release profile (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`), `cargo bench -p lieflow-core --bench core_suite -- --warm-up-time 1 --measurement-time 2 --sample-size 30` (64 control poses, `uniform_open` knots).

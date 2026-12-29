@@ -147,12 +147,13 @@ int lf_launch(int device, uintptr_t stream, const int *c,
   if (!batch)
     return 0;
   if (batch < 0 || n <= c[3] || c[3] < 1 || c[3] > 8 || m < 0 || c[4] < 0 ||
-      c[4] > 3 || (c[5] != 3 && c[5] != 6) || batch > INT32_MAX / 64 / n ||
+      c[4] > 3 || (c[5] != 0 && c[5] != 3 && c[5] != 6) || batch > INT32_MAX / 64 / n ||
       (m && batch > INT32_MAX / 64 / m)) {
     snprintf(error, 4096, "invalid CUDA dimensions");
     return 1;
   }
   for (int i = 0; i < 11; i++) {
+    if (!c[5] && (i == 1 || i == 4 || i == 5 || i == 7)) continue;
     if (!c[9] && i >= 7 && i <= 9)
       continue;
     if (!m && (i == 3 || i == 6 || i == 9))
@@ -165,6 +166,7 @@ int lf_launch(int device, uintptr_t stream, const int *c,
   void *args[] = {(void *)c, (void *)buffers};
   int sizes[] = {batch * n, batch * (n - 1), batch * m, batch * m, batch * n};
   for (int i = 0; i < 5; i++) {
+    if (!c[5] && i != 2 + c[9]) continue;
     if (!sizes[i] || (c[9] ? i == 2 : i >= 3))
       continue;
     CHECK(cuLaunchKernel(entry->fn[i + (c[8] ? 5 : 0)], (sizes[i] + 127) / 128,

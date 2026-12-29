@@ -92,6 +92,7 @@ pub struct DiffWorkspace<'a> {
     pub(crate) bar_eta_se3: Vec<[f64; 6]>,
     pub(crate) jac_se3: Vec<[[f64; 6]; 6]>,
     pub(crate) batch_bar_se3: Vec<[f64; 6]>,
+    pub(crate) split_active: Vec<[f64; 6]>,
 }
 
 impl<'a> DiffWorkspace<'a> {
@@ -111,6 +112,7 @@ impl<'a> DiffWorkspace<'a> {
             bar_eta_se3: vec![[0.0; 6]; stride],
             jac_se3: vec![[[0.0; 6]; 6]; stride],
             batch_bar_se3: vec![[0.0; 6]; num_ctrl],
+            split_active: vec![[0.; 6]; stride],
         })
     }
 

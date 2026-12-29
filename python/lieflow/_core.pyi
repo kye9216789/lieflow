@@ -18,7 +18,8 @@ def se3_log(qt: NDArray[np.float64]) -> NDArray[np.float64]: ...
 def se3_to_matrix(qt: NDArray[np.float64]) -> NDArray[np.float64]: ...
 def se3_rplus(qt: NDArray[np.float64], delta: NDArray[np.float64]) -> NDArray[np.float64]: ...
 
-def uniform_clamped_knots(degree: int, num_ctrl: int) -> NDArray[np.float64]: ...
+__version__: str
+def uniform_clamped_knots(degree: int, num_ctrl: int, t0: float = 0.0, t1: float = 1.0) -> NDArray[np.float64]: ...
 def uniform_open_knots(
     degree: int,
     num_ctrl: int,
@@ -46,6 +47,7 @@ def eval_se3_jets(
     ctrl_qt: NDArray[np.float64],
     params: NDArray[np.float64],
     max_order: int,
+    *, split: bool = False,
 ) -> tuple[
     NDArray[np.float64],
     NDArray[np.float64],
@@ -62,6 +64,7 @@ def eval_so3_jets_from_tangent(
     delta_ctrl: NDArray[np.float64],
     params: NDArray[np.float64],
     max_order: int,
+    *, left: bool = False,
 ) -> tuple[
     NDArray[np.float64],
     NDArray[np.float64],
@@ -95,6 +98,7 @@ def vjp_so3_jets_from_tangent(
     bar_vel: Optional[NDArray[np.float64]] = None,
     bar_acc: Optional[NDArray[np.float64]] = None,
     bar_jerk: Optional[NDArray[np.float64]] = None,
+    *, left: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 def vjp_se3_jets_from_tangent(
@@ -120,6 +124,7 @@ def jvp_so3_jets_from_tangent(
     max_order: int,
     d_delta_ctrl: Optional[NDArray[np.float64]] = None,
     d_params: Optional[NDArray[np.float64]] = None,
+    *, left: bool = False,
 ) -> tuple[
     NDArray[np.float64],
     NDArray[np.float64],
@@ -158,6 +163,7 @@ def se3_jet_jacobian_csr(
     ctrl_qt: NDArray[np.float64],
     params: NDArray[np.float64],
     order: int,
+    *, split: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]: ...
 
 def fit_so3_lsq(
@@ -192,8 +198,11 @@ def fit_se3_lsq(
     grad_tol: float = 1e-10,
     step_tol: float = 1e-12,
     rel_cost_tol: float = 1e-12,
+    *, split: bool = False,
 ) -> tuple[NDArray[np.float64], int, float, float, float, float, bool]: ...
 
 def _cuda_prewarm(device: int, nvrtc: str) -> None: ...
-def _cuda_launch_forward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str) -> None: ...
-def _cuda_launch_backward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str) -> None: ...
+def _cuda_launch_forward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str, *, left: bool = False) -> None: ...
+def _cuda_launch_backward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str, *, left: bool = False) -> None: ...
+
+def _cuda_r3_tensors(device: int, config: list[int], buffers: tuple[object, ...], back: bool, nvrtc: str) -> None: ...

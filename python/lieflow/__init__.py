@@ -3,10 +3,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
+from lieflow import _jets as jets
+from lieflow._jets import (
+    ChronoPathSE3Jets,
+    ChronoPathSE3JetsFull,
+    ChronoPathSE3JetsWithJerk,
+    ChronoPathSE3JetsWithQuat,
+    SO3Jets3,
+    SE3Jets3,
+    SO3PoseJets,
+    SE3PoseJets,
+)
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from lieflow._core import (
+    __version__,
     BasisError,
     DomainError,
     LieError,
@@ -81,7 +93,9 @@ class SO3Spline:
     def uniform_clamped(cls, degree: int, control_poses: ArrayLike) -> SO3Spline:
         ctrl = _as_f64_c_array(control_poses)
         if ctrl.ndim != 2:
-            raise DomainError(f"control_poses must be 2D (N, 4), got shape {ctrl.shape}")
+            raise DomainError(
+                f"control_poses must be 2D (N, 4), got shape {ctrl.shape}"
+            )
         knots = uniform_clamped_knots(int(degree), int(ctrl.shape[0]))
         return cls(degree, knots, ctrl)
 
@@ -95,8 +109,12 @@ class SO3Spline:
     ) -> SO3Spline:
         ctrl = _as_f64_c_array(control_poses)
         if ctrl.ndim != 2:
-            raise DomainError(f"control_poses must be 2D (N, 4), got shape {ctrl.shape}")
-        knots = uniform_open_knots(int(degree), int(ctrl.shape[0]), float(dt), float(t0))
+            raise DomainError(
+                f"control_poses must be 2D (N, 4), got shape {ctrl.shape}"
+            )
+        knots = uniform_open_knots(
+            int(degree), int(ctrl.shape[0]), float(dt), float(t0)
+        )
         return cls(degree, knots, ctrl)
 
     @property
@@ -124,18 +142,15 @@ class SO3Spline:
         return q
 
     def eval_jets(
-        self,
-        params: ArrayLike,
-        max_order: int = 3,
-    ) -> tuple[
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-    ]:
+        self, params: ArrayLike, max_order: int = 3, *, frame: jets.Frame = "body"
+    ) -> SO3PoseJets:
         u = _as_f64_c_array(params)
-        return eval_so3_jets(self._degree, self._knots, self._control_poses, u, int(max_order))
+        q, *values = eval_so3_jets(
+            self._degree, self._knots, self._control_poses, u, int(max_order)
+        )
+        return SO3PoseJets(
+            q, *jets.transform(values, max_order, frame, np.cross, np.concatenate)
+        )
 
     def jet_jacobian_csr(
         self,
@@ -143,7 +158,9 @@ class SO3Spline:
         order: int = 0,
     ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]:
         u = _as_f64_c_array(params)
-        return so3_jet_jacobian_csr(self._degree, self._knots, self._control_poses, u, int(order))
+        return so3_jet_jacobian_csr(
+            self._degree, self._knots, self._control_poses, u, int(order)
+        )
 
     def pose_jacobian_csr(
         self,
@@ -188,6 +205,8 @@ class SO3Spline:
 
 
 class SE3Spline:
+    _split = False
+
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
         self._degree = int(degree)
         self._knots = _copy_readonly_f64(knots)
@@ -195,7 +214,9 @@ class SE3Spline:
         if self._knots.ndim != 1 or self._control_poses.ndim != 2:
             raise DomainError("knots must be 1D and control_poses must be 2D (N, 7)")
         probe = np.empty(0, dtype=np.float64)
-        eval_se3_jets(self._degree, self._knots, self._control_poses, probe, 0)
+        eval_se3_jets(
+            self._degree, self._knots, self._control_poses, probe, 0, split=self._split
+        )
         self._domain = (
             float(self._knots[self._degree]),
             float(self._knots[self._control_poses.shape[0]]),
@@ -205,7 +226,9 @@ class SE3Spline:
     def uniform_clamped(cls, degree: int, control_poses: ArrayLike) -> SE3Spline:
         ctrl = _as_f64_c_array(control_poses)
         if ctrl.ndim != 2:
-            raise DomainError(f"control_poses must be 2D (N, 7), got shape {ctrl.shape}")
+            raise DomainError(
+                f"control_poses must be 2D (N, 7), got shape {ctrl.shape}"
+            )
         knots = uniform_clamped_knots(int(degree), int(ctrl.shape[0]))
         return cls(degree, knots, ctrl)
 
@@ -219,8 +242,12 @@ class SE3Spline:
     ) -> SE3Spline:
         ctrl = _as_f64_c_array(control_poses)
         if ctrl.ndim != 2:
-            raise DomainError(f"control_poses must be 2D (N, 7), got shape {ctrl.shape}")
-        knots = uniform_open_knots(int(degree), int(ctrl.shape[0]), float(dt), float(t0))
+            raise DomainError(
+                f"control_poses must be 2D (N, 7), got shape {ctrl.shape}"
+            )
+        knots = uniform_open_knots(
+            int(degree), int(ctrl.shape[0]), float(dt), float(t0)
+        )
         return cls(degree, knots, ctrl)
 
     @property
@@ -248,19 +275,20 @@ class SE3Spline:
         return qt
 
     def eval_jets(
-        self,
-        params: ArrayLike,
-        max_order: int = 3,
-    ) -> tuple[
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-        NDArray[np.float64],
-    ]:
+        self, params: ArrayLike, max_order: int = 3, *, frame: jets.Frame = "body"
+    ) -> SE3PoseJets:
         u = _as_f64_c_array(params)
-        return eval_se3_jets(self._degree, self._knots, self._control_poses, u, int(max_order))
+        q, *values = eval_se3_jets(
+            self._degree,
+            self._knots,
+            self._control_poses,
+            u,
+            int(max_order),
+            split=self._split,
+        )
+        return SE3PoseJets(
+            q, *jets.transform(values, max_order, frame, np.cross, np.concatenate)
+        )
 
     def jet_jacobian_csr(
         self,
@@ -268,7 +296,14 @@ class SE3Spline:
         order: int = 0,
     ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]:
         u = _as_f64_c_array(params)
-        return se3_jet_jacobian_csr(self._degree, self._knots, self._control_poses, u, int(order))
+        return se3_jet_jacobian_csr(
+            self._degree,
+            self._knots,
+            self._control_poses,
+            u,
+            int(order),
+            split=self._split,
+        )
 
     def pose_jacobian_csr(
         self,
@@ -294,7 +329,8 @@ class SE3Spline:
         step_tol: float = 1e-12,
         rel_cost_tol: float = 1e-12,
     ) -> FitResult[SE3Spline]:
-        return fit_se3_lsq(
+        return _fit_se3_lsq(
+            cls,
             degree=degree,
             knots=knots,
             params=params,
@@ -332,34 +368,44 @@ def fit_so3_lsq(
     params_arr = _as_f64_c_array(params)
     targets_arr = _as_f64_c_array(target_poses)
     if knots_arr.ndim != 1 or params_arr.ndim != 1 or targets_arr.ndim != 2:
-        raise DomainError("knots and params must be 1D and target_poses must be 2D (M, 4)")
+        raise DomainError(
+            "knots and params must be 1D and target_poses must be 2D (M, 4)"
+        )
     init_arr: NDArray[np.float64] | None = None
     if initial_ctrl is not None:
         init_arr = _as_f64_c_array(initial_ctrl)
         if init_arr.ndim != 2:
-            raise DomainError(f"initial_ctrl must be 2D (N, 4), got shape {init_arr.shape}")
+            raise DomainError(
+                f"initial_ctrl must be 2D (N, 4), got shape {init_arr.shape}"
+            )
     weights_arr: NDArray[np.float64] | None = None
     if sample_weights is not None:
         weights_arr = _as_f64_c_array(sample_weights)
         if weights_arr.ndim != 1:
-            raise DomainError(f"sample_weights must be 1D (M,), got shape {weights_arr.shape}")
+            raise DomainError(
+                f"sample_weights must be 1D (M,), got shape {weights_arr.shape}"
+            )
     if pin_start < 0 or pin_end < 0 or max_iters < 0 or degree < 0:
-        raise DomainError("degree, pin_start, pin_end, and max_iters must be non-negative")
-    ctrl, iterations, initial_cost, final_cost, max_res, grad_norm, converged = _core_fit_so3_lsq(
-        int(degree),
-        knots_arr,
-        params_arr,
-        targets_arr,
-        init_arr,
-        weights_arr,
-        int(pin_start),
-        int(pin_end),
-        float(initial_damping),
-        float(smoothness_weight),
-        int(max_iters),
-        float(grad_tol),
-        float(step_tol),
-        float(rel_cost_tol),
+        raise DomainError(
+            "degree, pin_start, pin_end, and max_iters must be non-negative"
+        )
+    ctrl, iterations, initial_cost, final_cost, max_res, grad_norm, converged = (
+        _core_fit_so3_lsq(
+            int(degree),
+            knots_arr,
+            params_arr,
+            targets_arr,
+            init_arr,
+            weights_arr,
+            int(pin_start),
+            int(pin_end),
+            float(initial_damping),
+            float(smoothness_weight),
+            int(max_iters),
+            float(grad_tol),
+            float(step_tol),
+            float(rel_cost_tol),
+        )
     )
     return FitResult(
         spline=SO3Spline(int(degree), knots_arr, ctrl),
@@ -372,7 +418,63 @@ def fit_so3_lsq(
     )
 
 
+class SplitSE3Spline(SE3Spline):
+    _split = True
+
+    def __init__(self, degree, knots, control_poses=None, *, ctrl_poses=None):
+        if ctrl_poses is not None:
+            if control_poses is not None:
+                raise TypeError("Pass only one control array")
+            control_poses = ctrl_poses
+        if np.ndim(degree) == 2:
+            degree, control_poses = control_poses, degree
+        super().__init__(degree, knots, control_poses)
+
+    def eval_jet(
+        self, param: float, max_order: int = 3, *, frame: jets.Frame = "body"
+    ) -> SE3PoseJets:
+        return SE3PoseJets(
+            *(x[0] for x in self.eval_jets([param], max_order, frame=frame))
+        )
+
+
 def fit_se3_lsq(
+    degree: int,
+    knots: ArrayLike,
+    params: ArrayLike,
+    target_poses: ArrayLike,
+    initial_ctrl: ArrayLike | None = None,
+    sample_weights: ArrayLike | None = None,
+    pin_start: int = 0,
+    pin_end: int = 0,
+    initial_damping: float = 1e-6,
+    smoothness_weight: float = 0.0,
+    max_iters: int = 50,
+    grad_tol: float = 1e-10,
+    step_tol: float = 1e-12,
+    rel_cost_tol: float = 1e-12,
+) -> FitResult[SE3Spline]:
+    return _fit_se3_lsq(
+        SE3Spline,
+        degree,
+        knots,
+        params,
+        target_poses,
+        initial_ctrl,
+        sample_weights,
+        pin_start,
+        pin_end,
+        initial_damping,
+        smoothness_weight,
+        max_iters,
+        grad_tol,
+        step_tol,
+        rel_cost_tol,
+    )
+
+
+def _fit_se3_lsq(
+    cls,
     degree: int,
     knots: ArrayLike,
     params: ArrayLike,
@@ -392,37 +494,48 @@ def fit_se3_lsq(
     params_arr = _as_f64_c_array(params)
     targets_arr = _as_f64_c_array(target_poses)
     if knots_arr.ndim != 1 or params_arr.ndim != 1 or targets_arr.ndim != 2:
-        raise DomainError("knots and params must be 1D and target_poses must be 2D (M, 7)")
+        raise DomainError(
+            "knots and params must be 1D and target_poses must be 2D (M, 7)"
+        )
     init_arr: NDArray[np.float64] | None = None
     if initial_ctrl is not None:
         init_arr = _as_f64_c_array(initial_ctrl)
         if init_arr.ndim != 2:
-            raise DomainError(f"initial_ctrl must be 2D (N, 7), got shape {init_arr.shape}")
+            raise DomainError(
+                f"initial_ctrl must be 2D (N, 7), got shape {init_arr.shape}"
+            )
     weights_arr: NDArray[np.float64] | None = None
     if sample_weights is not None:
         weights_arr = _as_f64_c_array(sample_weights)
         if weights_arr.ndim != 1:
-            raise DomainError(f"sample_weights must be 1D (M,), got shape {weights_arr.shape}")
+            raise DomainError(
+                f"sample_weights must be 1D (M,), got shape {weights_arr.shape}"
+            )
     if pin_start < 0 or pin_end < 0 or max_iters < 0 or degree < 0:
-        raise DomainError("degree, pin_start, pin_end, and max_iters must be non-negative")
-    ctrl, iterations, initial_cost, final_cost, max_res, grad_norm, converged = _core_fit_se3_lsq(
-        int(degree),
-        knots_arr,
-        params_arr,
-        targets_arr,
-        init_arr,
-        weights_arr,
-        int(pin_start),
-        int(pin_end),
-        float(initial_damping),
-        float(smoothness_weight),
-        int(max_iters),
-        float(grad_tol),
-        float(step_tol),
-        float(rel_cost_tol),
+        raise DomainError(
+            "degree, pin_start, pin_end, and max_iters must be non-negative"
+        )
+    ctrl, iterations, initial_cost, final_cost, max_res, grad_norm, converged = (
+        _core_fit_se3_lsq(
+            int(degree),
+            knots_arr,
+            params_arr,
+            targets_arr,
+            init_arr,
+            weights_arr,
+            int(pin_start),
+            int(pin_end),
+            float(initial_damping),
+            float(smoothness_weight),
+            int(max_iters),
+            float(grad_tol),
+            float(step_tol),
+            float(rel_cost_tol),
+            **({"split": True} if cls._split else {}),
+        )
     )
     return FitResult(
-        spline=SE3Spline(int(degree), knots_arr, ctrl),
+        spline=cls(int(degree), knots_arr, ctrl),
         iterations=iterations,
         initial_cost=initial_cost,
         final_cost=final_cost,
@@ -433,6 +546,16 @@ def fit_se3_lsq(
 
 
 __all__ = [
+    "ChronoPathSE3Jets",
+    "ChronoPathSE3JetsFull",
+    "ChronoPathSE3JetsWithJerk",
+    "ChronoPathSE3JetsWithQuat",
+    "SO3Jets3",
+    "SE3Jets3",
+    "SO3PoseJets",
+    "SE3PoseJets",
+    "__version__",
+    "SplitSE3Spline",
     "BasisError",
     "DomainError",
     "FitResult",

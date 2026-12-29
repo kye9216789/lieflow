@@ -2,6 +2,17 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from lieflow import _jets as jets
+from lieflow._jets import (
+    ChronoPathSE3Jets,
+    ChronoPathSE3JetsFull,
+    ChronoPathSE3JetsWithJerk,
+    ChronoPathSE3JetsWithQuat,
+    SO3Jets3,
+    SE3Jets3,
+    SO3PoseJets,
+    SE3PoseJets,
+)
 import numpy as np
 from numpy.typing import NDArray
 import torch
@@ -59,6 +70,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
         delta_ctrl: torch.Tensor,
         params: torch.Tensor,
         max_order: int,
+        left: bool,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         _validate_torch_dtype(delta_ctrl, "delta_ctrl")
         _validate_torch_dtype(params, "params")
@@ -71,6 +83,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
             _to_c_f64(delta_ctrl),
             _to_c_f64(params),
             int(max_order),
+            left=left,
         )
         return (
             _from_f64(rot, out_dtype, out_device),
@@ -81,7 +94,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
 
     @staticmethod
     def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
-        degree, knots, base_ctrl_q, delta_ctrl, params, max_order = inputs
+        degree, knots, base_ctrl_q, delta_ctrl, params, max_order, ctx.left = inputs
         ctx.degree = int(degree)
         ctx.max_order = int(max_order)
         ctx.out_dtype = torch.promote_types(delta_ctrl.dtype, params.dtype)
@@ -104,6 +117,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
         Optional[torch.Tensor],
         Optional[torch.Tensor],
         None,
+        None,
     ]:
         if torch.is_grad_enabled():
             raise NotImplementedError(
@@ -121,6 +135,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
             _opt_to_c_f64(bar_vel),
             _opt_to_c_f64(bar_acc),
             _opt_to_c_f64(bar_jerk),
+            left=ctx.left,
         )
         grad_delta = (
             _from_f64(bar_delta_np, delta_ctrl.dtype, delta_ctrl.device)
@@ -132,7 +147,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
             if ctx.needs_input_grad[4]
             else None
         )
-        return (None, None, None, grad_delta, grad_params, None)
+        return (None, None, None, grad_delta, grad_params, None, None)
 
     @staticmethod
     def jvp(
@@ -143,6 +158,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
         d_delta_ctrl: Optional[torch.Tensor],
         d_params: Optional[torch.Tensor],
         _d_max_order: Any,
+        _d_left: Any,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         knots, base_ctrl_q, delta_ctrl, params = ctx.saved_tensors
         d_rot, d_vel, d_acc, d_jerk = _core.jvp_so3_jets_from_tangent(
@@ -154,6 +170,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
             ctx.max_order,
             _opt_to_c_f64(d_delta_ctrl),
             _opt_to_c_f64(d_params),
+            left=ctx.left,
         )
         return (
             _from_f64(d_rot, ctx.out_dtype, ctx.out_device),
@@ -303,7 +320,7 @@ def cuda_prewarm(device: int | str | torch.device = 0) -> None:
         _core._cuda_prewarm(torch.cuda.current_stream().device.index, _NVRTC)
 
 
-def _launch(k, b, d, u, p, order, bar=None):
+def _launch(k, b, d, u, p, order, bar=None, left=False):
     if not hasattr(_core, "_cuda_prewarm"):
         raise RuntimeError("Rebuild lieflow-py with --features cuda")
     batch, n, width = d.shape
@@ -363,7 +380,13 @@ def _launch(k, b, d, u, p, order, bar=None):
             launch = _core._cuda_launch_backward_tensors
             tensors += (eta, gd, gu)
         with torch.cuda.device(d.device):
-            launch(d.device.index, config, (*tensors, status.view(torch.int32)), _NVRTC)
+            launch(
+                d.device.index,
+                config,
+                (*tensors, status.view(torch.int32)),
+                _NVRTC,
+                left=left,
+            )
     return (out, status) if bar is None else (gd, gu, status)
 
 
@@ -440,6 +463,136 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
         "jets", _guarded_jets_autograd, "AutogradCUDA", with_keyset=True
     )
 
+    @torch.library.custom_op("lieflow::left_jets", mutates_args=(), device_types="cuda")
+    def _left_jets(
+        k: torch.Tensor,
+        b: torch.Tensor,
+        d: torch.Tensor,
+        u: torch.Tensor,
+        p: int,
+        order: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return _launch(k, b, d, u, p, order, left=True)
+
+    _left_jets.register_fake(_fake)
+
+    @torch.library.custom_op("lieflow::left_vjp", mutates_args=(), device_types="cuda")
+    def _left_vjp(
+        k: torch.Tensor,
+        b: torch.Tensor,
+        d: torch.Tensor,
+        u: torch.Tensor,
+        p: int,
+        order: int,
+        bar: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return _launch(k, b, d, u, p, order, bar, left=True)
+
+    _left_vjp.register_fake(_fake_vjp)
+
+    def _left_backward(ctx, bar, status):
+        if torch.is_grad_enabled():
+            raise NotImplementedError(
+                "Second-order differentiation (create_graph=True) is not supported"
+            )
+        gd, gu, _ = _left_vjp(*ctx.saved_tensors, ctx.p, ctx.order, bar)
+        return None, None, gd, gu, None, None
+
+    _left_jets.register_autograd(_left_backward, setup_context=_setup)
+
+    def _launch_r3(k, x, u, p, order, bar=None):
+        batch, n, width = x.shape
+        if (
+            width != 3
+            or x.dtype not in (torch.float32, torch.float64)
+            or k.ndim != 2
+            or k.size(0) not in (1, batch)
+            or k.size(1) != n + p + 1
+            or u.ndim != 2
+            or u.size(0) != batch
+            or not 1 <= p <= 8
+            or n <= p
+            or not 0 <= order <= 3
+        ):
+            raise ValueError("Invalid CUDA translation buffers")
+        status = torch.zeros(1, dtype=torch.uint32, device=x.device)
+        config = [
+            batch,
+            n,
+            u.size(1),
+            p,
+            order,
+            0,
+            int(k.size(0) > 1),
+            0,
+            int(x.dtype == torch.float64),
+        ]
+        if bar is None:
+            out = x.new_empty((*u.shape, 4, 3))
+            buffers = (k, x, u, out)
+        else:
+            gx, gu = torch.zeros_like(x), torch.empty_like(u)
+            buffers = (k, x, u, bar.resolve_neg().contiguous(), gx, gu)
+        if batch:
+            with torch.cuda.device(x.device):
+                _core._cuda_r3_tensors(
+                    x.device.index,
+                    config,
+                    (*buffers, status.view(torch.int32)),
+                    bar is not None,
+                    _NVRTC,
+                )
+        return (out, status) if bar is None else (gx, gu)
+
+    @torch.library.custom_op("lieflow::r3_jets", mutates_args=(), device_types="cuda")
+    def _r3(
+        k: torch.Tensor, x: torch.Tensor, u: torch.Tensor, p: int, order: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return _launch_r3(k, x, u, p, order)
+
+    @_r3.register_fake
+    def _r3_fake(k, x, u, p, order):
+        return x.new_empty((*u.shape, 4, 3)), x.new_empty((1,), dtype=torch.uint32)
+
+    @torch.library.custom_op("lieflow::r3_vjp", mutates_args=(), device_types="cuda")
+    def _r3_vjp(
+        k: torch.Tensor,
+        x: torch.Tensor,
+        u: torch.Tensor,
+        p: int,
+        order: int,
+        bar: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return _launch_r3(k, x, u, p, order, bar)
+
+    @_r3_vjp.register_fake
+    def _r3_fake_vjp(k, x, u, p, order, bar):
+        return torch.empty_like(x), torch.empty_like(u)
+
+    def _r3_setup(ctx, inputs, output):
+        ctx.save_for_backward(*inputs[:3])
+        ctx.p, ctx.order = inputs[3:]
+        ctx.mark_non_differentiable(output[1])
+
+    def _r3_backward(ctx, bar, status):
+        if torch.is_grad_enabled():
+            raise NotImplementedError(
+                "Second-order differentiation (create_graph=True) is not supported"
+            )
+        gx, gu = _r3_vjp(*ctx.saved_tensors, ctx.p, ctx.order, bar)
+        return None, gx, gu, None, None
+
+    _r3.register_autograd(_r3_backward, setup_context=_r3_setup)
+    _r3_autograd = torch._library.autograd.make_autograd_impl(
+        torch.ops.lieflow.r3_jets.default, _r3
+    )
+
+    def _guard_r3(keyset, k, x, u, p, order):
+        _reject_forward_ad(k, x, u)
+        return _r3_autograd(keyset, k, x, u, p, order)
+
+    _cuda_dispatch.impl("r3_jets", _guard_r3, "AutogradCUDA", with_keyset=True)
+
 
 def _quat(r):
     a, b, c, d, e, f, g, h, i = r.flatten(-2).unbind(-1)
@@ -460,7 +613,7 @@ def _quat(r):
     return torch.nn.functional.normalize(q, dim=-1)
 
 
-def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
+def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False, left=False):
     single = d.ndim == 2
     if d.ndim not in (2, 3) or d.shape[-1] != width:
         raise ValueError("Invalid control shape")
@@ -487,8 +640,7 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
     if k.ndim == 1:
         k = k.unsqueeze(0)
     if (
-        (not batch and not d.is_cuda)
-        or b.ndim != 3
+        b.ndim != 3
         or b.shape[0] not in (1, batch)
         or b.shape[1:] != (n, width + 1)
         or k.ndim != 2
@@ -510,7 +662,8 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
             raise TypeError("CUDA jets require floating-point inputs")
         dtype = torch.promote_types(d.dtype, u.dtype)
         work = torch.float32 if dtype == torch.bfloat16 else dtype
-        out, status = _jets(
+        op = _left_jets if left else _jets
+        out, status = op(
             *(t.resolve_neg().to(work).contiguous() for t in (k, b, d, u)), p, order
         )
         out = out.to(dtype)
@@ -527,9 +680,23 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
         return values + (status,) if return_status else values
     if return_status:
         raise ValueError("Device status is only available for CUDA")
+    if not batch:
+        zero = d.sum() + u.sum() * 0
+        values = (zero.expand(*lead, 3, 3),)
+        if width == 6:
+            values += (zero.expand(*lead, 3),)
+        return values + tuple(zero.expand(*lead, width) for _ in range(3))
     op = _SO3JetsFromTangent if width == 3 else _SE3JetsFromTangent
     rows = [
-        op.apply(p, k[i % len(k)], b[i % len(b)], d[i], u[i], order)
+        op.apply(
+            p,
+            k[i % len(k)],
+            b[i % len(b)],
+            d[i],
+            u[i],
+            order,
+            *((left,) if width == 3 else ()),
+        )
         for i in range(batch)
     ]
     values = tuple(
@@ -550,9 +717,13 @@ def eval_so3_jets(
     params: torch.Tensor,
     max_order: int = 3,
     *,
+    side="right",
+    frame: jets.Frame = "body",
     return_status: bool = False,
 ):
-    return _evaluate(
+    if side not in ("left", "right"):
+        raise ValueError("side must be left or right")
+    values = _evaluate(
         int(degree),
         knots,
         base_ctrl_q,
@@ -561,7 +732,17 @@ def eval_so3_jets(
         int(max_order),
         3,
         return_status=return_status,
+        left=side == "left",
     )
+
+    result = jets.transform(
+        values[:-1] if return_status else values,
+        max_order,
+        frame,
+        torch.linalg.cross,
+        torch.cat,
+    )
+    return (*result, values[-1]) if return_status else result
 
 
 def eval_se3_jets(
@@ -572,9 +753,10 @@ def eval_se3_jets(
     params: torch.Tensor,
     max_order: int = 3,
     *,
+    frame: jets.Frame = "body",
     return_status: bool = False,
 ):
-    return _evaluate(
+    values = _evaluate(
         int(degree),
         knots,
         base_ctrl_qt,
@@ -585,33 +767,201 @@ def eval_se3_jets(
         return_status=return_status,
     )
 
+    result = jets.transform(
+        values[:-1] if return_status else values,
+        max_order,
+        frame,
+        torch.linalg.cross,
+        torch.cat,
+    )
+    return (*result, values[-1]) if return_status else result
 
-def chronopath_se3_jets(
-    degree: int,
-    knots: torch.Tensor,
-    base_ctrl_qt: torch.Tensor,
-    delta_ctrl: torch.Tensor,
-    params: torch.Tensor,
+
+so3_eval_jets = eval_so3_jets
+se3_eval_jets = eval_se3_jets
+
+
+def split_se3_eval_jets(
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    max_order=3,
     *,
-    return_jerk: bool = False,
-    return_quat: bool = False,
-    return_status: bool = False,
+    side="right",
+    frame: jets.Frame = "body",
+    return_status=False,
 ):
-    values = _evaluate(
-        int(degree),
+    if base_ctrl_qt.shape[-1] != 7 or delta_ctrl.shape[-1] != 6:
+        raise ValueError(
+            "Expected poses with seven components and six-component tangents"
+        )
+    if side not in ("left", "right"):
+        raise ValueError("side must be left or right")
+    rotation = eval_so3_jets(
+        degree,
+        knots,
+        base_ctrl_qt[..., :4],
+        delta_ctrl[..., 3:],
+        params,
+        max_order,
+        return_status=return_status,
+        side=side,
+    )
+    lead = rotation[0].shape[:-2]
+    dtype = rotation[0].dtype
+    ctrl = base_ctrl_qt[..., 4:].to(dtype) + delta_ctrl[..., :3].to(dtype)
+    k = knots.to(dtype)
+    u = params.to(dtype)
+    if delta_ctrl.ndim == 2:
+        u = u.reshape(-1)
+    elif u.ndim == 1:
+        u = u.expand(delta_ctrl.shape[0], -1)
+    if side == "left":
+        k, ctrl, u = -torch.flip(k, (-1,)), torch.flip(ctrl, (-2,)), -u
+    if delta_ctrl.is_cuda:
+        work = torch.float32 if dtype == torch.bfloat16 else dtype
+        if k.ndim == 1:
+            k = k.unsqueeze(0)
+        if ctrl.ndim == 2:
+            ctrl = ctrl.unsqueeze(0)
+        if u.ndim == 1:
+            u = u.unsqueeze(0)
+        rows, status = _r3(
+            *(t.resolve_neg().to(work).contiguous() for t in (k, ctrl, u)),
+            degree,
+            max_order,
+        )
+        translation = rows.to(dtype).unbind(-2)
+    else:
+        translation = jets.translation_jets(torch, degree, k, ctrl, u, max_order)
+    translation = tuple(x.reshape(lead + (3,)) for x in translation)
+    if side == "left":
+        t, v, a, j = translation
+        translation = (t, -v, a, -j)
+    result = jets.combine(
+        rotation[:4],
+        translation,
+        max_order,
+        frame,
+        torch.linalg.cross,
+        torch.cat,
+        torch.swapaxes,
+    )
+    return (
+        (
+            *result,
+            (rotation[-1].view(torch.int32) | status.view(torch.int32)).view(
+                torch.uint32
+            ),
+        )
+        if return_status
+        else result
+    )
+
+
+def _chronopath(
+    fn,
+    side,
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    return_jerk,
+    return_quat,
+    frame,
+    return_status=False,
+):
+    extra = {} if side is None else {"side": side}
+    values = fn(
+        degree,
         knots,
         base_ctrl_qt,
         delta_ctrl,
         params,
         3 if return_jerk else 2,
-        6,
-        return_quat,
-        return_status,
+        frame=frame,
+        return_status=return_status,
+        **extra,
     )
-    return values if return_jerk else values[:4] + values[5:]
+    out = values[:5]
+    if return_quat:
+        q = _quat(values[0])
+        out += (torch.cat((torch.where(q[..., :1] < 0, -q, q), values[1]), -1),)
+    result = jets.chrono(out, return_jerk, return_quat)
+    return (*result, values[-1]) if return_status else result
+
+
+def chronopath_se3_jets(
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    *,
+    return_jerk=False,
+    return_quat=False,
+    frame: jets.Frame = "body",
+    return_status=False,
+):
+    return _chronopath(
+        eval_se3_jets,
+        None,
+        degree,
+        knots,
+        base_ctrl_qt,
+        delta_ctrl,
+        params,
+        return_jerk,
+        return_quat,
+        frame,
+        return_status=return_status,
+    )
+
+
+def chronopath_split_se3_jets(
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    *,
+    side="right",
+    return_jerk=False,
+    return_quat=False,
+    frame: jets.Frame = "body",
+    return_status=False,
+):
+    return _chronopath(
+        split_se3_eval_jets,
+        side,
+        degree,
+        knots,
+        base_ctrl_qt,
+        delta_ctrl,
+        params,
+        return_jerk,
+        return_quat,
+        frame,
+        return_status=return_status,
+    )
 
 
 __all__ = [
+    "ChronoPathSE3Jets",
+    "ChronoPathSE3JetsFull",
+    "ChronoPathSE3JetsWithJerk",
+    "ChronoPathSE3JetsWithQuat",
+    "SO3Jets3",
+    "SE3Jets3",
+    "SO3PoseJets",
+    "SE3PoseJets",
+    "so3_eval_jets",
+    "se3_eval_jets",
+    "split_se3_eval_jets",
+    "chronopath_split_se3_jets",
     "chronopath_se3_jets",
     "eval_se3_jets",
     "eval_so3_jets",

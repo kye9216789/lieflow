@@ -810,3 +810,48 @@ fn phase3_diff_zero_allocations() {
         "diff degree {full_mult_p} full-multiplicity interior knot: expected zero heap allocations, observed {fm_diff_allocs}"
     );
 }
+
+#[test]
+fn split_workspace_no_allocations() {
+    let controls = (0..7)
+        .map(|i| SE3::exp(&[i as f64, 0.2, 0.1, 0.2 * i as f64, -0.1, 0.05]).unwrap())
+        .collect();
+    let s = lieflow_core::SplitSE3Spline::uniform_clamped(3, controls).unwrap();
+    let mut ws = s.workspace().unwrap();
+    let mut out = [s.eval_jet(0.2, 3).unwrap(); 257];
+    let u = [0.31; 257];
+    assert_eq!(
+        count_allocations(|| s
+            .eval_jets_batch_with_workspace_into(&u, 3, &mut out, &mut ws)
+            .unwrap()),
+        0
+    );
+    #[cfg(feature = "diff")]
+    {
+        let mut dw = s.diff_workspace().unwrap();
+        let d = [[0.02; 6]; 7];
+        let mut g = [[0.; 6]; 7];
+        let mut gu = [0.; 257];
+        let mut bars = [SE3JetCotangent {
+            vel: [0.5; 6],
+            ..Default::default()
+        }; 257];
+        assert_eq!(
+            count_allocations(|| {
+                black_box(
+                    s.jvp_jet_with_workspace(0.31, 3, Side::Right, &d, 0.3, &mut dw)
+                        .unwrap(),
+                );
+                s.vjp_jets_batch_with_workspace_into(&u, 3, &bars, &mut g, &mut gu, &mut dw)
+                    .unwrap();
+            }),
+            0
+        );
+        let saved = (g, gu);
+        bars[256].jerk = [f64::MAX; 6];
+        assert!(s
+            .vjp_jets_batch_with_workspace_into(&u, 3, &bars, &mut g, &mut gu, &mut dw)
+            .is_err());
+        assert_eq!(saved, (g, gu));
+    }
+}

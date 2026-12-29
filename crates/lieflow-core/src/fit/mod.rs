@@ -1,4 +1,5 @@
 mod solver;
+mod split;
 
 use crate::error::LieError;
 use crate::lie::se3::SE3;

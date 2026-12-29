@@ -1,6 +1,7 @@
 pub(crate) mod la;
 pub(crate) mod se3_diff;
 pub(crate) mod so3_diff;
+mod split;
 pub(crate) mod workspace;
 
 #[cfg(test)]

@@ -140,7 +140,6 @@ impl<'a> SplineWorkspace<'a> {
     }
 
     #[inline]
-    #[cfg(feature = "diff")]
     pub(crate) fn cum_slice(&self, max_order: usize) -> &[f64] {
         let required = (max_order + 1) * (self.degree + 1);
         &self.cum[..required]
@@ -617,4 +616,39 @@ pub(crate) fn validate_param_in_domain(u: f64, domain: (f64, f64)) -> Result<(),
         });
     }
     Ok(())
+}
+
+pub fn uniform_clamped_knots(degree: usize, num_ctrl: usize) -> Result<Vec<f64>, LieError> {
+    uniform_clamped_knots_range(degree, num_ctrl, 0., 1.)
+}
+
+pub fn uniform_clamped_knots_range(
+    degree: usize,
+    num_ctrl: usize,
+    t0: f64,
+    t1: f64,
+) -> Result<Vec<f64>, LieError> {
+    if !t0.is_finite() || !t1.is_finite() {
+        return Err(LieError::NonFiniteInput);
+    }
+    if t0 >= t1 {
+        return Err(LieError::InvalidKnotVector);
+    }
+    let mut knots = rtgeomdl_basis::knot::generate_uniform(degree, num_ctrl)?;
+    let width = t1 - t0;
+    knots[..=degree].fill(t0);
+    knots[num_ctrl..].fill(t1);
+    let mut prev = t0;
+    for x in &mut knots[degree + 1..num_ctrl] {
+        *x = if width.is_finite() {
+            width * *x + t0
+        } else {
+            (1. - *x) * t0 + *x * t1
+        };
+        if !(*x > prev && *x < t1) {
+            return Err(LieError::InvalidKnotVector);
+        }
+        prev = *x;
+    }
+    Ok(knots)
 }

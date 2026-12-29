@@ -678,3 +678,17 @@ mod tests {
         );
     }
 }
+
+#[wasm_bindgen]
+pub fn uniform_clamped_knots(degree: usize, num_ctrl: usize) -> Result<Vec<f64>, JsError> {
+    uniform_clamped_knots_range(degree, num_ctrl, 0., 1.)
+}
+#[wasm_bindgen]
+pub fn uniform_clamped_knots_range(
+    degree: usize,
+    num_ctrl: usize,
+    t0: f64,
+    t1: f64,
+) -> Result<Vec<f64>, JsError> {
+    lieflow_core::uniform_clamped_knots_range(degree, num_ctrl, t0, t1).map_err(to_js_err)
+}

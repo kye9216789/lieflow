@@ -12,26 +12,43 @@ pub fn _cuda_prewarm(device: i32, nvrtc: &str) -> PyResult<()> {
     unsafe { super::launch(device, 0, [0; 10], [0; 11], nvrtc) }.map_err(driver_error)
 }
 
-#[pyfunction]
+#[pyfunction(signature=(device,config,buffers,nvrtc,*,left=false))]
 pub fn _cuda_launch_forward_tensors(
     py: Python<'_>,
     device: i32,
     config: [i32; 9],
     buffers: [Bound<'_, PyAny>; 8],
     nvrtc: &str,
+    left: bool,
 ) -> PyResult<()> {
-    launch_tensors(py, device, config, &buffers, false, nvrtc)
+    launch_tensors(py, device, config, &buffers, false, nvrtc, left)
 }
 
-#[pyfunction]
+#[pyfunction(signature=(device,config,buffers,nvrtc,*,left=false))]
 pub fn _cuda_launch_backward_tensors(
     py: Python<'_>,
     device: i32,
     config: [i32; 9],
     buffers: [Bound<'_, PyAny>; 11],
     nvrtc: &str,
+    left: bool,
 ) -> PyResult<()> {
-    launch_tensors(py, device, config, &buffers, true, nvrtc)
+    launch_tensors(py, device, config, &buffers, true, nvrtc, left)
+}
+
+#[pyfunction]
+pub fn _cuda_r3_tensors(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 9],
+    buffers: Vec<Bound<'_, PyAny>>,
+    back: bool,
+    nvrtc: &str,
+) -> PyResult<()> {
+    if config[5] != 0 || buffers.len() != if back { 7 } else { 5 } {
+        return Err(PyValueError::new_err("Invalid R3 buffers"));
+    }
+    launch_tensors(py, device, config, &buffers, back, nvrtc, false)
 }
 
 fn launch_tensors(
@@ -41,6 +58,7 @@ fn launch_tensors(
     buffers: &[Bound<'_, PyAny>],
     back: bool,
     nvrtc: &str,
+    left: bool,
 ) -> PyResult<()> {
     let [batch, n, m, p, order, d, kbatch, basebatch, fp64] = config;
     if device < 0
@@ -49,7 +67,7 @@ fn launch_tensors(
         || n <= p
         || m < 0
         || !(0..=3).contains(&order)
-        || !matches!(d, 3 | 6)
+        || !(matches!(d, 3 | 6) || (d == 0 && buffers.len() == if back { 7 } else { 5 }))
         || ![kbatch, basebatch, fp64]
             .iter()
             .all(|&v| matches!(v, 0 | 1))
@@ -60,7 +78,7 @@ fn launch_tensors(
     }
     let controls = batch * n;
     let samples = batch * m;
-    let sizes = [
+    let mut sizes = [
         (n + p + 1) * if kbatch == 1 { batch } else { 1 },
         (d + 1) * if basebatch == 1 { controls } else { n },
         controls * d,
@@ -73,6 +91,11 @@ fn launch_tensors(
         samples,
         1,
     ];
+    if d == 0 {
+        sizes[2] = controls * 3;
+        sizes[6] = samples * 12;
+        sizes[8] = controls * 3;
+    }
     let torch = py.import("torch")?;
     let tensor = torch.getattr("Tensor")?;
     let parameter = torch.getattr("nn")?.getattr("Parameter")?;
@@ -88,6 +111,8 @@ fn launch_tensors(
     for (index, t) in buffers.iter().enumerate() {
         let slot = if index + 1 == buffers.len() {
             10
+        } else if d == 0 {
+            [0, 2, 3, 6, 8, 9][index]
         } else {
             index
         };
@@ -139,6 +164,7 @@ fn launch_tensors(
     }
     let mut cfg = [0; 10];
     cfg[..9].copy_from_slice(&config);
+    cfg[6] |= i32::from(left) << 1;
     cfg[9] = i32::from(back);
     unsafe { super::launch(device, stream, cfg, pointers, nvrtc) }.map_err(driver_error)
 }

@@ -5,6 +5,17 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from lieflow import _jets as jets
+from lieflow._jets import (
+    ChronoPathSE3Jets,
+    ChronoPathSE3JetsFull,
+    ChronoPathSE3JetsWithJerk,
+    ChronoPathSE3JetsWithQuat,
+    SO3Jets3,
+    SE3Jets3,
+    SO3PoseJets,
+    SE3PoseJets,
+)
 import numpy as np
 
 from lieflow import _core
@@ -34,7 +45,7 @@ def _promote_real_float_dtype(*arrays: jax.Array) -> jnp.dtype:
     return jnp.result_type(*real_dtypes)
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(0, 5))
+@partial(jax.custom_vjp, nondiff_argnums=(0, 5, 6))
 def _so3_jets_impl(
     degree: int,
     knots: jax.Array,
@@ -42,6 +53,7 @@ def _so3_jets_impl(
     delta_ctrl: jax.Array,
     params: jax.Array,
     max_order: int,
+    left: bool,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     m = int(params.shape[0])
     out_dtype = _promote_real_float_dtype(delta_ctrl, params)
@@ -55,6 +67,7 @@ def _so3_jets_impl(
             _as_c_f64(d_np),
             _as_c_f64(p_np),
             max_order,
+            left=left,
         )
         return (
             np.ascontiguousarray(rot, dtype=np_out_dtype),
@@ -87,14 +100,18 @@ def _so3_jets_fwd(
     delta_ctrl: jax.Array,
     params: jax.Array,
     max_order: int,
+    left: bool,
 ):
-    out = _so3_jets_impl(degree, knots, base_ctrl_q, delta_ctrl, params, max_order)
+    out = _so3_jets_impl(
+        degree, knots, base_ctrl_q, delta_ctrl, params, max_order, left
+    )
     return out, (knots, base_ctrl_q, delta_ctrl, params)
 
 
 def _so3_jets_bwd(
     degree: int,
     max_order: int,
+    left: bool,
     res: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
     cotangents: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
 ):
@@ -128,6 +145,7 @@ def _so3_jets_bwd(
             _as_c_f64(bv_np),
             _as_c_f64(ba_np),
             _as_c_f64(bj_np),
+            left=left,
         )
         return (
             np.ascontiguousarray(bar_delta, dtype=np_delta_dtype),
@@ -292,17 +310,26 @@ def eval_so3_jets(
     delta_ctrl: Any,
     params: Any,
     max_order: int = 3,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    *,
+    side="right",
+    frame: jets.Frame = "body",
+) -> SO3Jets3:
     delta_arr = _as_real_float_array(delta_ctrl)
     params_arr = _as_real_float_array(params)
-    return _so3_jets_impl(
+    if side not in ("left", "right"):
+        raise ValueError("side must be left or right")
+    values = _so3_jets_impl(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_q),
         delta_arr,
-        params_arr,
+        params_arr.reshape(-1),
         int(max_order),
+        side == "left",
     )
+
+    values = tuple(x.reshape(params_arr.shape + x.shape[1:]) for x in values)
+    return jets.transform(values, max_order, frame, jnp.cross, jnp.concatenate)
 
 
 def eval_se3_jets(
@@ -312,46 +339,210 @@ def eval_se3_jets(
     delta_ctrl: Any,
     params: Any,
     max_order: int = 3,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    *,
+    frame: jets.Frame = "body",
+) -> SE3Jets3:
     delta_arr = _as_real_float_array(delta_ctrl)
     params_arr = _as_real_float_array(params)
-    return _se3_jets_impl(
+    values = _se3_jets_impl(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_qt),
         delta_arr,
-        params_arr,
+        params_arr.reshape(-1),
         int(max_order),
     )
 
+    values = tuple(x.reshape(params_arr.shape + x.shape[1:]) for x in values)
+    return jets.transform(values, max_order, frame, jnp.cross, jnp.concatenate)
 
-def chronopath_se3_jets(
-    degree: int,
-    knots: Any,
-    base_ctrl_qt: Any,
-    delta_ctrl: Any,
-    params: Any,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    params_arr = _as_real_float_array(params)
-    lead_shape = params_arr.shape
-    flat_params = params_arr.reshape((-1,))
-    rot, trans, xi_s, xi_ss, _ = eval_se3_jets(
+
+def _quat(r):
+    a, b, c, d, e, f, g, h, i = jnp.moveaxis(r.reshape(r.shape[:-2] + (9,)), -1, 0)
+    rows = jnp.stack(
+        [
+            jnp.stack(row, -1)
+            for row in (
+                (1 + a + e + i, h - f, c - g, d - b),
+                (h - f, 1 + a - e - i, b + d, c + g),
+                (c - g, b + d, 1 - a + e - i, f + h),
+                (d - b, c + g, f + h, 1 - a - e + i),
+            )
+        ],
+        -2,
+    )
+    idx = jnp.argmax(jnp.diagonal(rows, axis1=-2, axis2=-1), axis=-1)
+    q = jnp.take_along_axis(rows, idx[..., None, None], axis=-2)[..., 0, :]
+    return q / jnp.linalg.norm(q, axis=-1, keepdims=True)
+
+
+so3_eval_jets = eval_so3_jets
+se3_eval_jets = eval_se3_jets
+
+
+def split_se3_eval_jets(
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    max_order=3,
+    *,
+    side="right",
+    frame: jets.Frame = "body",
+):
+    knots, base_ctrl_qt, delta_ctrl, params = map(
+        jnp.asarray, (knots, base_ctrl_qt, delta_ctrl, params)
+    )
+    if delta_ctrl.ndim == 3:
+        axes = (
+            0 if knots.ndim == 2 else None,
+            0 if base_ctrl_qt.ndim == 3 else None,
+            0,
+            0 if params.ndim >= 2 else None,
+        )
+        return jax.vmap(
+            lambda k, b, d, u: split_se3_eval_jets(
+                degree, k, b, d, u, max_order, frame=frame, side=side
+            ),
+            in_axes=axes,
+        )(knots, base_ctrl_qt, delta_ctrl, params)
+    if base_ctrl_qt.shape[-1] != 7 or delta_ctrl.shape[-1] != 6:
+        raise ValueError(
+            "Expected poses with seven components and six-component tangents"
+        )
+    if side not in ("left", "right"):
+        raise ValueError("side must be left or right")
+    rotation = eval_so3_jets(
+        degree,
+        knots,
+        base_ctrl_qt[..., :4],
+        delta_ctrl[..., 3:],
+        params,
+        max_order,
+        side=side,
+    )
+    lead = rotation[0].shape[:-2]
+    dtype = rotation[0].dtype
+    ctrl = jnp.asarray(base_ctrl_qt[..., 4:], dtype) + jnp.asarray(
+        delta_ctrl[..., :3], dtype
+    )
+    k = jnp.asarray(knots, dtype)
+    u = jnp.asarray(params, dtype).reshape(-1)
+    if side == "left":
+        k, ctrl, u = -jnp.flip(k, (-1,)), jnp.flip(ctrl, (-2,)), -u
+    translation = jets.translation_jets(jnp, degree, k, ctrl, u, max_order)
+    translation = tuple(x.reshape(lead + (3,)) for x in translation)
+    if side == "left":
+        t, v, a, j = translation
+        translation = (t, -v, a, -j)
+    result = jets.combine(
+        rotation[:4],
+        translation,
+        max_order,
+        frame,
+        jnp.cross,
+        jnp.concatenate,
+        jnp.swapaxes,
+    )
+    return result
+
+
+def _chronopath(
+    fn,
+    side,
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    return_jerk,
+    return_quat,
+    frame,
+):
+    extra = {} if side is None else {"side": side}
+    values = fn(
         degree,
         knots,
         base_ctrl_qt,
         delta_ctrl,
-        flat_params,
-        max_order=2,
+        params,
+        3 if return_jerk else 2,
+        frame=frame,
+        **extra,
     )
-    return (
-        rot.reshape((*lead_shape, 3, 3)),
-        trans.reshape((*lead_shape, 3)),
-        xi_s.reshape((*lead_shape, 6)),
-        xi_ss.reshape((*lead_shape, 6)),
+    out = values[:5]
+    if return_quat:
+        q = _quat(values[0])
+        out += (jnp.concatenate((jnp.where(q[..., :1] < 0, -q, q), values[1]), -1),)
+    result = jets.chrono(out, return_jerk, return_quat)
+    return result
+
+
+def chronopath_se3_jets(
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    *,
+    return_jerk=False,
+    return_quat=False,
+    frame: jets.Frame = "body",
+):
+    return _chronopath(
+        eval_se3_jets,
+        None,
+        degree,
+        knots,
+        base_ctrl_qt,
+        delta_ctrl,
+        params,
+        return_jerk,
+        return_quat,
+        frame,
+    )
+
+
+def chronopath_split_se3_jets(
+    degree,
+    knots,
+    base_ctrl_qt,
+    delta_ctrl,
+    params,
+    *,
+    side="right",
+    return_jerk=False,
+    return_quat=False,
+    frame: jets.Frame = "body",
+):
+    return _chronopath(
+        split_se3_eval_jets,
+        side,
+        degree,
+        knots,
+        base_ctrl_qt,
+        delta_ctrl,
+        params,
+        return_jerk,
+        return_quat,
+        frame,
     )
 
 
 __all__ = [
+    "ChronoPathSE3Jets",
+    "ChronoPathSE3JetsFull",
+    "ChronoPathSE3JetsWithJerk",
+    "ChronoPathSE3JetsWithQuat",
+    "SO3Jets3",
+    "SE3Jets3",
+    "SO3PoseJets",
+    "SE3PoseJets",
+    "so3_eval_jets",
+    "se3_eval_jets",
+    "split_se3_eval_jets",
+    "chronopath_split_se3_jets",
     "chronopath_se3_jets",
     "eval_se3_jets",
     "eval_so3_jets",

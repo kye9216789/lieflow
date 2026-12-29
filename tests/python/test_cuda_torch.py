@@ -5,6 +5,8 @@ import torch
 from lieflow import _core
 from lieflow.torch import (
     cuda_prewarm,
+    split_se3_eval_jets,
+    chronopath_split_se3_jets,
     eval_so3_jets,
     eval_se3_jets,
     chronopath_se3_jets,
@@ -119,12 +121,16 @@ def test_bfloat16():
         torch.testing.assert_close(got.cpu().double(), expected, atol=0.025, rtol=0.025)
 
 
-def training(dtype, batch=8, m=16):
+def training(dtype, batch=8, m=16, split=False):
     k, b, d, u = (t.cuda() for t in case(batch=batch, n=16, m=m, dtype=dtype))
     d.requires_grad_()
     u.requires_grad_()
 
     def forward():
+        if split:
+            return chronopath_split_se3_jets(
+                3, k, b, d, u, frame="world", return_jerk=True, return_quat=True
+            )
         return chronopath_se3_jets(3, k, b, d, u)
 
     def step():
@@ -161,10 +167,11 @@ def test_compile():
     assert e.max() <= 1e-12
 
 
-def test_profiler():
+@pytest.mark.parametrize("split", [False, True])
+def test_profiler(split):
     from torch.profiler import profile, ProfilerActivity, record_function
 
-    _, step, _, _ = training(F32, 64, 64)
+    _, step, _, _ = training(F32, 64, 64, split)
     for _ in range(5):
         step()
     torch.cuda.synchronize()
@@ -374,3 +381,103 @@ def test_direct_jets_rejects_forward_ad(width, mode):
             dual = torch.autograd.forward_ad.make_dual(u, torch.ones_like(u))
             with pytest.raises(NotImplementedError, match="Forward-mode"):
                 jets(d, dual)
+
+
+@pytest.mark.parametrize("frame", ["body", "world", "spatial"])
+def test_split_cuda(frame):
+    def fn(p, k, b, d, u, order):
+        return split_se3_eval_jets(p, k, b, d, u, order, frame=frame)
+
+    data = case(p=4)
+    e = errors(run(data, 4, fn=fn), run(data, 4, device="cpu", fn=fn))
+    print("split parity", frame, e.tolist())
+    assert e.max() < 1e-12
+    k, b, d, u = (x.cuda() for x in case(batch=1, n=5, m=2))
+    for jerk, quat in itertools.product((False, True), repeat=2):
+
+        def evaluate(dx, t):
+            return chronopath_split_se3_jets(
+                3, k, b, dx, t, frame=frame, return_jerk=jerk, return_quat=quat
+            )
+
+        assert torch.autograd.gradcheck(
+            evaluate, (d.requires_grad_(), u.requires_grad_()), fast_mode=True
+        )
+    compiled = torch.compile(fn, fullgraph=True)
+    e = errors(run(data, 4, fn=compiled), run(data, 4, fn=fn))
+    print("split fullgraph", frame, e.tolist())
+    assert e.max() <= 1e-12
+
+
+def test_split_graph():
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        _, step, d, u = training(F64, split=True)
+        for _ in range(3):
+            step()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            actual = step()
+        with torch.no_grad():
+            d.mul_(0.9)
+            u.add_(0.01)
+        graph.replay()
+        e = errors(actual, step())
+        print("split graph", e.tolist())
+        assert e.max() <= 1e-12
+
+
+def test_r3_op():
+    k, _, d, u = (x.cuda() for x in case())
+    x = d[..., :3].contiguous().requires_grad_()
+    u.requires_grad_()
+    op = torch.ops.lieflow.r3_jets.default
+    torch.library.opcheck(op, (k, x, u, 3, 3))
+    with pytest.raises(NotImplementedError):
+        torch.func.jvp(lambda z: op(k, z, u, 3, 3)[0], (x,), (torch.ones_like(x),))
+    with pytest.raises(NotImplementedError):
+        torch.autograd.grad(op(k, x, u, 3, 3)[0].sum(), x, create_graph=True)
+
+
+@pytest.mark.parametrize("dtype", [F32, torch.bfloat16])
+def test_split_low_precision(dtype):
+    data = case(dtype=dtype)
+    args = tuple(x.cuda() for x in data)
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
+        got = split_se3_eval_jets(3, *args, frame="world")
+    expected = split_se3_eval_jets(3, *(x.double() for x in data), frame="world")
+    tol = 0.025 if dtype == torch.bfloat16 else 3e-6
+    for x, y in zip(got, expected):
+        torch.testing.assert_close(x.cpu().double(), y, atol=tol, rtol=tol)
+
+
+def test_split_empty_status_and_side():
+    for batch in (0, 2):
+        args = tuple(t.cuda() for t in case(batch=batch, per_knots=False))
+        out = split_se3_eval_jets(3, *args, return_status=True, side="left")
+        assert out[1].shape == (batch, 5, 3) and out[-1].item() == 0
+        if batch:
+            right = split_se3_eval_jets(3, *args)
+            for x, y in zip(out[:-1], right):
+                torch.testing.assert_close(x, y, atol=1e-12, rtol=1e-12)
+
+
+def test_split_chronopath_compile_and_knot_sides():
+    k = torch.tensor([0.0] * 3 + [0.5] * 3 + [1.0] * 3, device="cuda", dtype=F64)
+    _, b, d, _ = (t.cuda() for t in case(p=2, n=6, batch=1))
+    u = torch.tensor([0.5], device="cuda", dtype=F64)
+    for side, idx in (("left", 2), ("right", 3)):
+        out = split_se3_eval_jets(2, k, b, d[0], u, side=side)
+        torch.testing.assert_close(out.trans[0], b[idx, 4:] + d[0, idx, :3])
+
+    def evaluate(x, t):
+        return chronopath_split_se3_jets(
+            2, k, b, x, t, frame="world", return_quat=True, return_jerk=True
+        )
+
+    result = torch.compile(evaluate, fullgraph=True)(d[0], u)
+    expected = evaluate(d[0], u)
+    assert type(result) is type(expected)
+    e = errors(result, expected)
+    print("split chrono fullgraph", e.tolist())
+    assert e.max() == 0.0

@@ -212,7 +212,8 @@ def test_jax_vjp_and_chronopath_se3_jets():
         rng.uniform(-1.0, 1.0, size=(4, 6)),
     ]
     cots_j = tuple(jnp.asarray(c, dtype=expected_dtype) for c in cots_np)
-    g_delta, g_params = vjp_fn(cots_j)
+    assert isinstance(primals, lieflow.ChronoPathSE3Jets)
+    g_delta, g_params = vjp_fn(type(primals)(*cots_j))
 
     full_weights = cots_np + [np.zeros((4, 6), dtype=np.float64)]
     fd_delta, fd_params = _central_fd_grad_se3(

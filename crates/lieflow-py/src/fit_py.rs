@@ -157,7 +157,7 @@ pub fn fit_so3_lsq<'py>(
     max_iters=50,
     grad_tol=1e-10,
     step_tol=1e-12,
-    rel_cost_tol=1e-12,
+    rel_cost_tol=1e-12, *,split=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn fit_se3_lsq<'py>(
@@ -176,6 +176,7 @@ pub fn fit_se3_lsq<'py>(
     grad_tol: f64,
     step_tol: f64,
     rel_cost_tol: f64,
+    split: bool,
 ) -> PyResult<FitPyOut<'py>> {
     let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
     let params_owned = snapshot_slice(as_c_slice_1d(&params, "params")?).map_err(lie_err_to_py)?;
@@ -214,19 +215,45 @@ pub fn fit_se3_lsq<'py>(
                 Some(flat) => Some(parse_se3_slice(flat)?),
                 None => None,
             };
-            let res = SE3Spline::fit_lsq(
-                degree,
-                knots_owned,
-                &params_owned,
-                &targets,
-                init_poses.as_deref(),
-                weights_owned.as_deref(),
-                options,
-            )?;
-            let n_ctrl = res.spline.num_control_poses();
+            macro_rules! solve {
+                ($ty:ty) => {{
+                    let res = <$ty>::fit_lsq(
+                        degree,
+                        knots_owned,
+                        &params_owned,
+                        &targets,
+                        init_poses.as_deref(),
+                        weights_owned.as_deref(),
+                        options,
+                    )?;
+                    (
+                        res.spline.control_poses().to_owned(),
+                        res.iterations,
+                        res.initial_cost,
+                        res.final_cost,
+                        res.max_residual_norm,
+                        res.grad_norm,
+                        res.converged,
+                    )
+                }};
+            }
+            let (
+                controls,
+                iterations,
+                initial_cost,
+                final_cost,
+                max_residual_norm,
+                grad_norm,
+                converged,
+            ) = if split {
+                solve!(lieflow_core::SplitSE3Spline)
+            } else {
+                solve!(SE3Spline)
+            };
+            let n_ctrl = controls.len();
             let total_elems = checked_mul_len(n_ctrl, 7)?;
             let mut ctrl_flat = try_with_capacity(total_elems)?;
-            for pose in res.spline.control_poses() {
+            for pose in &controls {
                 ctrl_flat.extend_from_slice(&pose.rotation().quaternion());
                 ctrl_flat.extend_from_slice(&pose.translation());
             }
@@ -244,12 +271,12 @@ pub fn fit_se3_lsq<'py>(
             Ok(FitBuffers {
                 ctrl_flat,
                 n_ctrl,
-                iterations: res.iterations,
-                initial_cost: res.initial_cost,
-                final_cost: res.final_cost,
-                max_residual_norm: res.max_residual_norm,
-                grad_norm: res.grad_norm,
-                converged: res.converged,
+                iterations,
+                initial_cost,
+                final_cost,
+                max_residual_norm,
+                grad_norm,
+                converged,
             })
         })
         .map_err(lie_err_to_py)?;
