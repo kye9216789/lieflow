@@ -291,3 +291,122 @@ pub fn fit_se3_lsq<'py>(
         out.converged,
     ))
 }
+
+type BatchArrays = (Vec<f64>, Vec<bool>, Vec<i64>, Vec<f64>, Vec<f64>);
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature=(kind,degree,knots,params,poses,initial,weights,pin_start,pin_end,initial_damping,smoothness_weight,max_iters,grad_tol,step_tol,rel_cost_tol))]
+pub fn fit_batch(
+    py: Python<'_>,
+    kind: u8,
+    degree: usize,
+    knots: PyReadonlyArray1<'_, f64>,
+    params: PyReadonlyArray1<'_, f64>,
+    poses: numpy::PyReadonlyArray3<'_, f64>,
+    initial: Option<numpy::PyReadonlyArray3<'_, f64>>,
+    weights: Option<PyReadonlyArray1<'_, f64>>,
+    pin_start: usize,
+    pin_end: usize,
+    initial_damping: f64,
+    smoothness_weight: f64,
+    max_iters: usize,
+    grad_tol: f64,
+    step_tol: f64,
+    rel_cost_tol: f64,
+) -> PyResult<BatchArrays> {
+    use crate::convert::{as_c_slice_3d, domain_err};
+    let snapshot = |v: &[f64]| snapshot_slice(v).map_err(lie_err_to_py);
+    let k = snapshot(as_c_slice_1d(&knots, "knots")?)?;
+    let u = snapshot(as_c_slice_1d(&params, "params")?)?;
+    let n = k.len().saturating_sub(degree).saturating_sub(1);
+    let width = match kind {
+        0 => 4,
+        1 | 2 => 7,
+        _ => return Err(domain_err("invalid fit kind")),
+    };
+    let (b, data) = as_c_slice_3d(&poses, u.len(), width, "poses")?;
+    let data = snapshot(data)?;
+    let init = if let Some(a) = initial {
+        let (count, x) = as_c_slice_3d(&a, n, width, "init_ctrl")?;
+        if count != b {
+            return Err(domain_err("init_ctrl batch mismatch"));
+        }
+        Some(snapshot(x)?)
+    } else {
+        None
+    };
+    let weights = weights
+        .as_ref()
+        .map(|a| snapshot(as_c_slice_1d(a, "weights")?))
+        .transpose()?;
+    let options = FitOptions {
+        pin_start,
+        pin_end,
+        initial_damping,
+        smoothness_weight,
+        max_iters,
+        grad_tol,
+        step_tol,
+        rel_cost_tol,
+    };
+    py.detach(move || -> Result<BatchArrays, CoreLieError> {
+        let mut ctrl = try_with_capacity(checked_mul_len(checked_mul_len(b, n)?, width)?)?;
+        let mut flags = try_with_capacity(b)?;
+        let mut steps = try_with_capacity(b)?;
+        let mut costs = try_with_capacity(b)?;
+        let mut norms = try_with_capacity(b)?;
+        macro_rules! solve {
+            ($s:ty,$parse:ident,$encode:expr) => {{
+                let targets = $parse(&data)?;
+                let initial = init.as_deref().map($parse).transpose()?;
+                let fits = <$s>::fit_lsq_batch(
+                    degree,
+                    &k,
+                    &u,
+                    &targets,
+                    initial.as_deref(),
+                    weights.as_deref(),
+                    options,
+                )?;
+                for fit in fits {
+                    let offset = ctrl.len();
+                    for pose in fit.spline.control_poses() {
+                        ($encode)(&mut ctrl, pose);
+                    }
+                    if let Some(raw) = &init {
+                        let end = ctrl.len();
+                        for range in [
+                            offset..offset + pin_start * width,
+                            end - pin_end * width..end,
+                        ] {
+                            ctrl[range.clone()].copy_from_slice(&raw[range]);
+                        }
+                    }
+                    flags.push(fit.converged);
+                    steps.push(
+                        i64::try_from(fit.iterations)
+                            .map_err(|_| CoreLieError::NumericalOverflow)?,
+                    );
+                    costs.push(fit.final_cost);
+                    norms.push(fit.grad_norm);
+                }
+            }};
+        }
+        let encode = |v: &mut Vec<f64>, p: &lieflow_core::SE3| {
+            v.extend_from_slice(&p.rotation().quaternion());
+            v.extend_from_slice(&p.translation());
+        };
+        match kind {
+            0 => solve!(
+                SO3Spline,
+                parse_so3_slice,
+                |v: &mut Vec<f64>, p: &lieflow_core::SO3| v.extend_from_slice(&p.quaternion())
+            ),
+            1 => solve!(SE3Spline, parse_se3_slice, encode),
+            _ => solve!(lieflow_core::SplitSE3Spline, parse_se3_slice, encode),
+        }
+        Ok((ctrl, flags, steps, costs, norms))
+    })
+    .map_err(lie_err_to_py)
+}

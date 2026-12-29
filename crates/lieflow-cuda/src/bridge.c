@@ -7,7 +7,7 @@
 
 typedef struct {
   int device, arch;
-  void *context, *module, *fn[10];
+  void *context, *module, *fn[12];
 } Cache;
 static Cache cache[64];
 static void *driver, *rtc;
@@ -78,11 +78,11 @@ static int compile(Cache *entry, const char *src, const char *path,
   CHECK(nvrtcGetCUBIN(prog, data));
   CHECK(cuModuleLoadData(&entry->module, data));
   const char *functions[] = {"retract_ctrl", "rel_twists", "forward_jets",
-                             "backward_sample_vjp", "pullback_delta_ctrl"};
-  for (int i = 0; i < 10; i++) {
+                             "backward_sample_vjp", "pullback_delta_ctrl", "group_pose"};
+  for (int i = 0; i < 12; i++) {
     char name[96];
-    snprintf(name, sizeof name, "%s_kernel_%s", functions[i % 5],
-             i < 5 ? "f32" : "f64");
+    snprintf(name, sizeof name, "%s_kernel_%s", functions[i % 6],
+             i < 6 ? "f32" : "f64");
     CHECK(cuModuleGetFunction(&entry->fn[i], entry->module, name));
   }
   free(data);
@@ -146,6 +146,12 @@ int lf_launch(int device, uintptr_t stream, const int *c,
   int batch = c[0], n = c[1], m = c[2];
   if (!batch)
     return 0;
+  if (c[3] == 0) {
+    void *args[] = {(void *)c, (void *)buffers};
+    CHECK(cuLaunchKernel(entry->fn[c[8] ? 11 : 5], (n + 127) / 128,
+                         1, 1, 128, 1, 1, 0, (void *)stream, args, NULL));
+    return 0;
+  }
   if (batch < 0 || n <= c[3] || c[3] < 1 || c[3] > 8 || m < 0 || c[4] < 0 ||
       c[4] > 3 || (c[5] != 0 && c[5] != 3 && c[5] != 6) || batch > INT32_MAX / 64 / n ||
       (m && batch > INT32_MAX / 64 / m)) {
@@ -169,7 +175,7 @@ int lf_launch(int device, uintptr_t stream, const int *c,
     if (!c[5] && i != 2 + c[9]) continue;
     if (!sizes[i] || (c[9] ? i == 2 : i >= 3))
       continue;
-    CHECK(cuLaunchKernel(entry->fn[i + (c[8] ? 5 : 0)], (sizes[i] + 127) / 128,
+    CHECK(cuLaunchKernel(entry->fn[i + (c[8] ? 6 : 0)], (sizes[i] + 127) / 128,
                          1, 1, 128, 1, 1, 0, (void *)stream, args, NULL));
   }
   return 0;

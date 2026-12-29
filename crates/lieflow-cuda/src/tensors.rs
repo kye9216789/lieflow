@@ -96,6 +96,64 @@ fn launch_tensors(
         sizes[6] = samples * 12;
         sizes[8] = controls * 3;
     }
+    checked_launch(py, device, config, buffers, back, nvrtc, left, sizes, None)
+}
+
+#[pyfunction]
+pub fn _cuda_group_tensors(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 4],
+    buffers: Vec<Bound<'_, PyAny>>,
+    back: bool,
+    nvrtc: &str,
+) -> PyResult<()> {
+    let [n, d, base, fp64] = config;
+    if device < 0
+        || !(1..=i32::MAX / 7).contains(&n)
+        || !matches!(d, 3 | 6)
+        || !matches!(base, 0 | 1)
+        || !matches!(fp64, 0 | 1)
+    {
+        return Err(PyValueError::new_err("Invalid group dimensions"));
+    }
+    let slots: &[usize] = match (base, back) {
+        (1, true) => &[1, 2, 6, 7, 8, 10],
+        (1, false) => &[1, 2, 6, 10],
+        (_, true) => &[2, 6, 8, 10],
+        _ => &[2, 6, 10],
+    };
+    if buffers.len() != slots.len() {
+        return Err(PyValueError::new_err("Invalid group buffers"));
+    }
+    let q = n * (d + 1);
+    checked_launch(
+        py,
+        device,
+        [1, n, 0, 0, 0, d, 0, base, fp64],
+        &buffers,
+        back,
+        nvrtc,
+        false,
+        [0, q, n * d, 0, 0, 0, q, q, n * d, 0, 1],
+        Some(slots),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn checked_launch(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 9],
+    buffers: &[Bound<'_, PyAny>],
+    back: bool,
+    nvrtc: &str,
+    left: bool,
+    sizes: [i32; 11],
+    slots: Option<&[usize]>,
+) -> PyResult<()> {
+    let d = config[5];
+    let fp64 = config[8];
     let torch = py.import("torch")?;
     let tensor = torch.getattr("Tensor")?;
     let parameter = torch.getattr("nn")?.getattr("Parameter")?;
@@ -109,7 +167,9 @@ fn launch_tensors(
     let mut pointers = [0usize; 11];
     let mut ranges = [(0usize, 0usize); 11];
     for (index, t) in buffers.iter().enumerate() {
-        let slot = if index + 1 == buffers.len() {
+        let slot = if let Some(indices) = slots {
+            indices[index]
+        } else if index + 1 == buffers.len() {
             10
         } else if d == 0 {
             [0, 2, 3, 6, 8, 9][index]

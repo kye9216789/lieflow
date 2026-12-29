@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Generic, NamedTuple, TypeVar
 
 from lieflow import _jets as jets
 from lieflow._jets import (
@@ -28,6 +28,7 @@ from lieflow._core import (
     eval_se3_jets_from_tangent,
     eval_so3_jets,
     eval_so3_jets_from_tangent,
+    fit_batch as _fit_batch,
     fit_se3_lsq as _core_fit_se3_lsq,
     fit_so3_lsq as _core_fit_so3_lsq,
     jvp_se3_jets_from_tangent,
@@ -85,7 +86,91 @@ def _numpy_frame(values, order, frame):
     return result
 
 
-class SO3Spline:
+class BatchFitResult(NamedTuple):
+    ctrl_poses: NDArray[np.float64]
+    knots: NDArray[np.float64]
+    converged: NDArray[np.bool_]
+    iterations: NDArray[np.int64]
+    final_cost: NDArray[np.float64]
+    grad_norm: NDArray[np.float64]
+
+
+class _BatchFit:
+    _fit_kind: int
+
+    @classmethod
+    def fit_lsq_batch(
+        cls,
+        poses: ArrayLike,
+        params: ArrayLike,
+        knots: ArrayLike,
+        degree: int,
+        init_ctrl: ArrayLike | None = None,
+        weights: ArrayLike | None = None,
+        pin_start: int = 0,
+        pin_end: int = 0,
+        initial_damping: float = 1e-6,
+        smoothness_weight: float = 0.0,
+        max_iters: int = 50,
+        grad_tol: float = 1e-10,
+        step_tol: float = 1e-12,
+        rel_cost_tol: float = 1e-12,
+        *,
+        initial_ctrl: ArrayLike | None = None,
+        sample_weights: ArrayLike | None = None,
+    ) -> BatchFitResult:
+        if initial_ctrl is not None:
+            if init_ctrl is not None:
+                raise TypeError("Pass only one initial control array")
+            init_ctrl = initial_ctrl
+        if sample_weights is not None:
+            if weights is not None:
+                raise TypeError("Pass only one weight array")
+            weights = sample_weights
+        x = _as_f64_c_array(poses)
+        u = _as_f64_c_array(params)
+        k = _copy_readonly_f64(knots)
+        if x.ndim != 3 or u.ndim != 1 or k.ndim != 1:
+            raise DomainError("expected poses [B,M,D], params [M], knots [K]")
+        w = None
+        if weights is not None:
+            w = _as_f64_c_array(weights)
+            if w.shape not in ((u.size,), (len(x), u.size)):
+                raise DomainError("weights must have shape [M] or [B,M]")
+            w = w.reshape(-1)
+        raw, flags, steps, costs, norms = _fit_batch(
+            cls._fit_kind,
+            degree,
+            k,
+            u,
+            x,
+            None if init_ctrl is None else _as_f64_c_array(init_ctrl),
+            w,
+            pin_start,
+            pin_end,
+            initial_damping,
+            smoothness_weight,
+            max_iters,
+            grad_tol,
+            step_tol,
+            rel_cost_tol,
+        )
+        ctrl = np.asarray(raw, dtype=np.float64).reshape(
+            len(x), len(k) - degree - 1, x.shape[2]
+        )
+        return BatchFitResult(
+            ctrl,
+            k,
+            np.asarray(flags, dtype=np.bool_),
+            np.asarray(steps, dtype=np.int64),
+            np.asarray(costs, dtype=np.float64),
+            np.asarray(norms, dtype=np.float64),
+        )
+
+
+class SO3Spline(_BatchFit):
+    _fit_kind = 0
+
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
         self._degree = int(degree)
         self._knots = _copy_readonly_f64(knots)
@@ -212,7 +297,8 @@ class SO3Spline:
         )
 
 
-class SE3Spline:
+class SE3Spline(_BatchFit):
+    _fit_kind = 1
     _split = False
 
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
@@ -434,6 +520,7 @@ def fit_so3_lsq(
 
 
 class SplitSE3Spline(SE3Spline):
+    _fit_kind = 2
     _split = True
 
     def __init__(self, degree, knots, control_poses=None, *, ctrl_poses=None):
@@ -574,6 +661,7 @@ __all__ = [
     "BasisError",
     "DomainError",
     "FitResult",
+    "BatchFitResult",
     "LieError",
     "NumericalOverflowError",
     "SE3Spline",

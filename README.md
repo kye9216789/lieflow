@@ -13,7 +13,7 @@ rtgeomdl  ──►  lieflow  ──►  chronopath
  knots)         jets & AD)     control)
 ```
 
-- **`rtgeomdl`** supplies exact B-spline basis evaluation, knot vectors, and CSR sparse matrix primitives via the published crates.io dependency [`rtgeomdl-basis`](https://crates.io/crates/rtgeomdl-basis) (`0.5.4`, zero default runtime dependencies).
+- **`rtgeomdl`** supplies exact B-spline basis evaluation, knot vectors, and CSR sparse matrix primitives via the published crates.io dependency [`rtgeomdl-basis`](https://crates.io/crates/rtgeomdl-basis) (`0.5.5`, zero default runtime dependencies).
 - **`lieflow`** lifts cumulative B-splines onto $\mathrm{SO}(3)$ and $\mathrm{SE}(3)$, providing arbitrary-degree position/velocity/acceleration/jerk jets, forward-mode JVP, reverse-mode VJP, and sparse CSR control-pose Jacobians.
 - **`chronopath`** consumes geometric $\mathrm{SE}(3)$ jets $(R(s), p(s), \xi_s, \xi_{ss})$ via `lieflow.torch.chronopath_se3_jets` and `lieflow.jax.chronopath_se3_jets` for differentiable trajectory optimization and control.
 
@@ -31,8 +31,8 @@ rtgeomdl  ──►  lieflow  ──►  chronopath
 
 | Crate / Path | Role | Dependencies / Constraints |
 |---|---|---|
-| [`crates/lieflow-core`](crates/lieflow-core) | Pure-Rust CPU core (`SO3`, `SE3`, splines, `diff`, `parallel`, `linalg`) | `#![forbid(unsafe_code)]`, MSRV 1.86, zero-alloc workspace APIs, upstream `rtgeomdl-basis 0.5.4` (crates.io) |
-| [`crates/lieflow-py`](crates/lieflow-py) + [`python/lieflow`](python/lieflow) | PyO3/maturin extension (`lieflow._core`) + NumPy, PyTorch, JAX autograd | `pyo3`, `numpy`, upstream `rtgeomdl-basis 0.5.4`, optional `torch` / `jax` |
+| [`crates/lieflow-core`](crates/lieflow-core) | Pure-Rust CPU core (`SO3`, `SE3`, splines, `diff`, `parallel`, `linalg`) | `#![forbid(unsafe_code)]`, MSRV 1.86, zero-alloc workspace APIs, upstream `rtgeomdl-basis 0.5.5` (crates.io) |
+| [`crates/lieflow-py`](crates/lieflow-py) + [`python/lieflow`](python/lieflow) | PyO3/maturin extension (`lieflow._core`) + NumPy, PyTorch, JAX autograd | `pyo3`, `numpy`, upstream `rtgeomdl-basis 0.5.5`, optional `torch` / `jax` |
 | [`crates/lieflow-wasm`](crates/lieflow-wasm) | Pure-CPU WebAssembly bindings (`wasm32-unknown-unknown`) | `#![forbid(unsafe_code)]`, no `rayon`/`faer` |
 
 ## Quick Start
@@ -90,6 +90,25 @@ u = np.linspace(u_min + 0.05, u_max - 0.05, 64)
 qt, rot, trans, vel, acc, jerk = spline.eval_jets(u, max_order=2)
 data, indices, indptr, nrows, ncols = spline.jet_jacobian_csr(u, order=2)
 ```
+
+### Batch fitting and differentiable controls
+
+All three spline classes expose `fit_lsq_batch(poses, params, knots, degree, init_ctrl=None, weights=None, ...)`. Samples have shape `[B,M,4]` for SO3 or `[B,M,7]` for SE3 and SplitSE3. Supply `[B,N,D]` initial controls when pinning endpoints. Weights may be shared `[M]` or independent `[B,M]`. The result contains contiguous float64 controls, one read-only knot vector and per-fit convergence, iteration, cost and gradient arrays. Rust takes flattened chunks in batch order with the same shared parameters. Enable `diff,linalg` for fitting and `parallel` for Rayon.
+
+```python
+from lieflow import SE3Spline
+from lieflow.torch import se3_rplus, chronopath_se3_jets
+
+fit = SE3Spline.fit_lsq_batch(samples, params, knots, 3, init_ctrl=initial, pin_start=1)
+controls = se3_rplus(reference, xi)
+jets = chronopath_se3_jets(3, device_knots, controls, s_query=query)
+loss = jets.trans.square().mean() + jets.xi_s.square().mean()
+loss.backward()
+```
+
+Torch and JAX provide `so3_exp`, `so3_rplus`, `se3_exp`, `se3_rplus`, `split_se3_rplus` and `rot6d_to_quat`. Tangents use translation followed by rotation. Split translation increments are world vectors. Rotation 6D inputs represent two independent matrix columns. Zero or collinear columns have no unique rotation. Quaternion outputs are scalar first and their sign can change across matrix conversion branches. Jet calls accept an optional tangent and differentiate through ambient controls. Use JAX `vmap` for independent SE3 splines.
+
+With `maturin develop --release --features cuda`, keep all inputs on the same CUDA device. BF16 group inputs promote to FP32. CUDA exponential and retraction kernels support first-order reverse mode only. Warm up before CUDA Graph capture. For GPU verification run `PYTHONSAFEPATH=1 TRITON_DEFAULT_FP_FUSION=1 pytest tests/python/test_cuda_torch.py tests/python/test_cuda_g4.py` on a CUDA host. Run `cargo bench -p lieflow-core --all-features --bench core_suite -- fit_lsq` to measure the online and 256-chunk workloads.
 
 PyTorch differentiable `chronopath` jets (reverse-mode VJP & forward-mode JVP):
 

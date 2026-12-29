@@ -9,7 +9,7 @@ use crate::error::LieError;
 use crate::fit::{FitOptions, FitResult};
 use crate::lie::se3::SE3;
 use crate::lie::so3::SO3;
-use crate::linalg::{solve_spd_dense, try_alloc_vec};
+use crate::linalg::solve_spd_dense;
 use crate::spline::cumulative::{validate_param_in_domain, validate_spline_inputs};
 use crate::spline::{SE3Spline, SO3Spline, SplineWorkspace};
 
@@ -225,7 +225,7 @@ fn accumulate_lower_block<const D: usize>(
     }
 }
 
-fn validate_fit_inputs(
+pub(super) fn validate_fit_inputs(
     degree: usize,
     knots: &[f64],
     params: &[f64],
@@ -599,8 +599,53 @@ fn eval_grad_norm<G: FitGroup<D>, const D: usize>(
     Ok(inf_norm(grad_buf))
 }
 
+fn solve_banded(a: &mut [f64], rhs: &[f64], out: &mut [f64], band: usize) -> bool {
+    let n = rhs.len();
+    for i in 0..n {
+        let start = i.saturating_sub(band);
+        let mut value = rhs[i];
+        for j in start..=i {
+            let mut v = a[i * n + j];
+            for k in start..j {
+                v -= a[i * n + k] * a[j * n + k];
+            }
+            if i == j {
+                if v <= 0. || !v.is_finite() {
+                    return false;
+                }
+                a[i * n + i] = v.sqrt();
+                out[i] = value / a[i * n + i];
+            } else {
+                let l = v / a[j * n + j];
+                a[i * n + j] = l;
+                value -= l * out[j];
+            }
+        }
+    }
+    for i in (0..n).rev() {
+        let mut value = out[i];
+        for j in i + 1..n.min(i + band + 1) {
+            value -= a[j * n + i] * out[j];
+        }
+        out[i] = value / a[i * n + i];
+    }
+    out.iter().all(|v| v.is_finite())
+}
+
+#[derive(Default)]
+pub(super) struct Scratch {
+    matrices: Vec<f64>,
+    vectors: Vec<f64>,
+}
+fn buffers(v: &mut Vec<f64>, size: usize, count: usize) -> Result<&mut [f64], LieError> {
+    let len = size.checked_mul(count).ok_or(LieError::NumericalOverflow)?;
+    v.try_reserve_exact(len.saturating_sub(v.len()))
+        .map_err(|_| LieError::NumericalOverflow)?;
+    v.resize(len, 0.);
+    Ok(v)
+}
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
+pub(super) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
     degree: usize,
     knots: Vec<f64>,
     params: &[f64],
@@ -608,6 +653,7 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
     initial_ctrl: Option<&[G]>,
     sample_weights: Option<&[f64]>,
     options: FitOptions,
+    scratch: &mut Scratch,
 ) -> Result<FitResult<G::Spline>, LieError> {
     let num_ctrl = validate_fit_inputs(
         degree,
@@ -639,11 +685,9 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
         .checked_mul(n_vars)
         .ok_or(LieError::NumericalOverflow)?;
 
-    let mut h_mat = try_alloc_vec(h_len, 0.0_f64)?;
-    let mut h_damped = try_alloc_vec(h_len, 0.0_f64)?;
-    let mut grad = try_alloc_vec(n_vars, 0.0_f64)?;
-    let mut neg_grad = try_alloc_vec(n_vars, 0.0_f64)?;
-    let mut delta = try_alloc_vec(n_vars, 0.0_f64)?;
+    let (h_mat, h_damped) = buffers(&mut scratch.matrices, h_len, 2)?.split_at_mut(h_len);
+    let (grad, rest) = buffers(&mut scratch.vectors, n_vars, 3)?.split_at_mut(n_vars);
+    let (neg_grad, delta) = rest.split_at_mut(n_vars);
     let stride = degree + 1;
     let mut jac_pose = vec![[[0.0; D]; D]; stride];
     let mut jac_res = vec![[[0.0; D]; D]; stride];
@@ -659,11 +703,11 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
         &mut jac_pose,
         &mut jac_res,
         &mut diff_ws,
-        &mut h_mat,
-        &mut grad,
+        h_mat,
+        grad,
     )?;
     let initial_cost = cost;
-    let mut grad_norm = inf_norm(&grad);
+    let mut grad_norm = inf_norm(grad);
     let mut converged = grad_norm <= options.grad_tol;
     let mut iterations = 0usize;
     let mut lambda = options.initial_damping;
@@ -679,16 +723,21 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
         let mut stop_rel_cost = false;
 
         loop {
-            h_damped.copy_from_slice(&h_mat);
+            h_damped.copy_from_slice(h_mat);
             for i in 0..n_vars {
                 let diag = h_mat[i * n_vars + i];
                 let scale = diag.max(1e-6);
                 h_damped[i * n_vars + i] = diag + lambda * scale;
             }
 
-            let solved = solve_spd_dense(n_vars, &h_damped, &neg_grad, &mut delta)?;
+            let solved = if n_vars <= 128 {
+                let band = (degree.max(2) + 1) * D - 1;
+                solve_banded(h_damped, neg_grad, delta, band)
+            } else {
+                solve_spd_dense(n_vars, h_damped, neg_grad, delta)?
+            };
             if solved {
-                let step_norm = l2_norm(&delta);
+                let step_norm = l2_norm(delta);
                 if step_norm <= options.step_tol && lambda > LOW_DAMPING_THRESHOLD {
                     break;
                 }
@@ -751,7 +800,7 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
                                 options.smoothness_weight,
                                 &mut jac_pose,
                                 &mut diff_ws,
-                                &mut neg_grad,
+                                neg_grad,
                             ) {
                                 if trial_grad_norm < grad_norm {
                                     let low_damping = lambda <= LOW_DAMPING_THRESHOLD;
@@ -800,12 +849,12 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
                 &mut jac_pose,
                 &mut jac_res,
                 &mut diff_ws,
-                &mut h_mat,
-                &mut grad,
+                h_mat,
+                grad,
             )?;
             cost = new_cost;
             max_residual_norm = new_max_res;
-            grad_norm = inf_norm(&grad);
+            grad_norm = inf_norm(grad);
             if grad_norm <= options.grad_tol || stop_small_step || stop_rel_cost {
                 converged = true;
             }

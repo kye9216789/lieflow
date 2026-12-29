@@ -1,35 +1,79 @@
 use rtgeomdl_basis::BasisError;
-use thiserror::Error;
+use std::fmt;
 
-#[derive(Debug, Error, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum LieError {
-    #[error("non-finite floating-point input")]
     NonFiniteInput,
-    #[error("numerical overflow")]
     NumericalOverflow,
-    #[error("quaternion norm is zero or collapsed under subnormal arithmetic")]
     ZeroNormQuaternion,
-    #[error("invalid rotation matrix (orthogonality error: {orthogonality_err}, det: {det})")]
     InvalidRotationMatrix { orthogonality_err: f64, det: f64 },
-    #[error("invalid homogeneous transform matrix")]
     InvalidTransformMatrix,
-    #[error("Jacobian singularity at angle {angle}")]
     JacobianSingularity { angle: f64 },
-    #[error("dimension mismatch (expected {expected}, got {actual})")]
     DimensionMismatch { expected: usize, actual: usize },
-    #[error("invalid domain")]
     InvalidDomain,
-    #[error(transparent)]
-    Basis(#[from] BasisError),
-    #[error("invalid spline degree {degree}")]
+    Basis(BasisError),
     InvalidDegree { degree: usize },
-    #[error("insufficient control poses: need at least {min_required}, got {actual}")]
     InsufficientControlPoses { min_required: usize, actual: usize },
-    #[error("invalid knot vector")]
     InvalidKnotVector,
-    #[error("parameter {u} out of range [{start}, {end}]")]
     ParameterOutOfRange { u: f64, start: f64, end: f64 },
-    #[error("output buffer too small: need at least {required}, got {actual}")]
     OutputBufferTooSmall { required: usize, actual: usize },
+}
+
+impl From<BasisError> for LieError {
+    fn from(error: BasisError) -> Self {
+        Self::Basis(error)
+    }
+}
+impl std::error::Error for LieError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Basis(error) => error.source(),
+            _ => None,
+        }
+    }
+}
+impl fmt::Display for LieError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Basis(error) => fmt::Display::fmt(error, f),
+            Self::NonFiniteInput => write!(f, "non-finite floating-point input"),
+            Self::NumericalOverflow => write!(f, "numerical overflow"),
+            Self::ZeroNormQuaternion => write!(
+                f,
+                "quaternion norm is zero or collapsed under subnormal arithmetic"
+            ),
+            Self::InvalidRotationMatrix {
+                orthogonality_err,
+                det,
+            } => write!(
+                f,
+                "invalid rotation matrix (orthogonality error: {orthogonality_err}, det: {det})"
+            ),
+            Self::InvalidTransformMatrix => write!(f, "invalid homogeneous transform matrix"),
+            Self::JacobianSingularity { angle } => {
+                write!(f, "Jacobian singularity at angle {angle}")
+            }
+            Self::DimensionMismatch { expected, actual } => {
+                write!(f, "dimension mismatch (expected {expected}, got {actual})")
+            }
+            Self::InvalidDomain => write!(f, "invalid domain"),
+            Self::InvalidDegree { degree } => write!(f, "invalid spline degree {degree}"),
+            Self::InsufficientControlPoses {
+                min_required,
+                actual,
+            } => write!(
+                f,
+                "insufficient control poses: need at least {min_required}, got {actual}"
+            ),
+            Self::InvalidKnotVector => write!(f, "invalid knot vector"),
+            Self::ParameterOutOfRange { u, start, end } => {
+                write!(f, "parameter {u} out of range [{start}, {end}]")
+            }
+            Self::OutputBufferTooSmall { required, actual } => write!(
+                f,
+                "output buffer too small: need at least {required}, got {actual}"
+            ),
+        }
+    }
 }

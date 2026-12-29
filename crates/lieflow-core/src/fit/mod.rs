@@ -62,6 +62,7 @@ impl SO3Spline {
             initial_ctrl,
             sample_weights,
             options,
+            &mut solver::Scratch::default(),
         )
     }
 }
@@ -84,6 +85,79 @@ impl SE3Spline {
             initial_ctrl,
             sample_weights,
             options,
+            &mut solver::Scratch::default(),
         )
     }
 }
+
+pub type BatchFitResult<S> = Vec<FitResult<S>>;
+
+macro_rules! batch_fit {
+    ($s:ty,$g:ty,$fit:path) => {
+        impl $s {
+            pub fn fit_lsq_batch(
+                degree: usize,
+                knots: &[f64],
+                params: &[f64],
+                targets: &[$g],
+                initial: Option<&[$g]>,
+                weights: Option<&[f64]>,
+                options: FitOptions,
+            ) -> Result<BatchFitResult<Self>, LieError> {
+                let m = params.len();
+                if m == 0 || targets.len() % m != 0 {
+                    return Err(LieError::InvalidDomain);
+                }
+                let b = targets.len() / m;
+                let n = knots.len().saturating_sub(degree).saturating_sub(1);
+                let shared = weights.filter(|w| w.len() == m);
+                solver::validate_fit_inputs(
+                    degree,
+                    knots,
+                    params,
+                    m,
+                    initial.map(|_| n),
+                    shared,
+                    options,
+                )?;
+                if initial.is_some_and(|v| b.checked_mul(n) != Some(v.len()))
+                    || weights.is_some_and(|v| v.len() != m && v.len() != targets.len())
+                {
+                    return Err(LieError::InvalidDomain);
+                }
+                let run = |scratch: &mut solver::Scratch, i: usize| {
+                    $fit(
+                        degree,
+                        knots.to_vec(),
+                        params,
+                        &targets[i * m..(i + 1) * m],
+                        initial.map(|v| &v[i * n..(i + 1) * n]),
+                        shared.or_else(|| weights.map(|v| &v[i * m..(i + 1) * m])),
+                        options,
+                        scratch,
+                    )
+                };
+                #[cfg(feature = "parallel")]
+                {
+                    use rayon::prelude::*;
+                    (0..b)
+                        .into_par_iter()
+                        .map_init(solver::Scratch::default, run)
+                        .collect()
+                }
+                #[cfg(not(feature = "parallel"))]
+                {
+                    let mut scratch = solver::Scratch::default();
+                    (0..b).map(|i| run(&mut scratch, i)).collect()
+                }
+            }
+        }
+    };
+}
+batch_fit!(SO3Spline, SO3, solver::fit_lsq_impl::<SO3, 3>);
+batch_fit!(SE3Spline, SE3, solver::fit_lsq_impl::<SE3, 6>);
+batch_fit!(
+    crate::SplitSE3Spline,
+    SE3,
+    crate::SplitSE3Spline::fit_with_scratch
+);

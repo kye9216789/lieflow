@@ -14,7 +14,6 @@ linalg = ["dep:faer"]
 
 [dependencies]
 rtgeomdl-basis = { workspace = true }
-thiserror = { workspace = true }
 rayon = { workspace = true, optional = true }
 faer = { workspace = true, optional = true }
 

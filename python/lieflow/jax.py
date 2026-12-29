@@ -5,6 +5,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from lieflow import _groups
 from lieflow import _jets as jets
 from lieflow._jets import (
     ChronoPathSE3Jets,
@@ -307,22 +308,34 @@ def eval_so3_jets(
     degree: int,
     knots: Any,
     base_ctrl_q: Any,
-    delta_ctrl: Any,
-    params: Any,
+    delta_ctrl: Any = None,
+    params: Any = None,
     max_order: int = 3,
     *,
+    s_query=None,
     side="right",
     frame: jets.Frame = "body",
 ) -> SO3Jets3:
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
+    if delta_ctrl is None:
+        delta_ctrl = jnp.zeros_like(jnp.asarray(base_ctrl_q)[..., 1:])
     delta_arr = _as_real_float_array(delta_ctrl)
     params_arr = _as_real_float_array(params)
     if side not in ("left", "right"):
         raise ValueError("side must be left or right")
+    base_ctrl_q, local_delta = _groups.local_coordinates(
+        jnp, so3_rplus(base_ctrl_q, delta_arr), jax.lax.stop_gradient
+    )
     values = _so3_jets_impl(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_q),
-        delta_arr,
+        local_delta.astype(delta_arr.dtype),
         params_arr.reshape(-1),
         int(max_order),
         side == "left",
@@ -336,25 +349,67 @@ def eval_se3_jets(
     degree: int,
     knots: Any,
     base_ctrl_qt: Any,
-    delta_ctrl: Any,
-    params: Any,
+    delta_ctrl: Any = None,
+    params: Any = None,
     max_order: int = 3,
     *,
+    s_query=None,
     frame: jets.Frame = "body",
 ) -> SE3Jets3:
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
+    if delta_ctrl is None:
+        delta_ctrl = jnp.zeros_like(jnp.asarray(base_ctrl_qt)[..., 1:])
     delta_arr = _as_real_float_array(delta_ctrl)
     params_arr = _as_real_float_array(params)
+    base_ctrl_qt, local_delta = _groups.local_coordinates(
+        jnp, se3_rplus(base_ctrl_qt, delta_arr), jax.lax.stop_gradient
+    )
     values = _se3_jets_impl(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_qt),
-        delta_arr,
+        local_delta.astype(delta_arr.dtype),
         params_arr.reshape(-1),
         int(max_order),
     )
 
     values = tuple(x.reshape(params_arr.shape + x.shape[1:]) for x in values)
     return jets.transform(values, max_order, frame, jnp.cross, jnp.concatenate)
+
+
+def so3_exp(omega):
+    return _groups.exp(jnp, _as_real_float_array(omega), 3)
+
+
+def so3_rplus(base_quat, omega):
+    return _groups.plus(
+        jnp, _as_real_float_array(base_quat), _as_real_float_array(omega), 3
+    )
+
+
+def se3_exp(xi):
+    return _groups.exp(jnp, _as_real_float_array(xi), 6)
+
+
+def se3_rplus(base_pose, xi):
+    return _groups.plus(
+        jnp, _as_real_float_array(base_pose), _as_real_float_array(xi), 6
+    )
+
+
+def split_se3_rplus(base_pose, xi):
+    return _groups.plus(
+        jnp, _as_real_float_array(base_pose), _as_real_float_array(xi), 6, True
+    )
+
+
+def rot6d_to_quat(rot6d):
+    return _groups.rot6d(jnp, _as_real_float_array(rot6d), _quat)
 
 
 def _quat(r):
@@ -384,13 +439,22 @@ def split_se3_eval_jets(
     degree,
     knots,
     base_ctrl_qt,
-    delta_ctrl,
-    params,
+    delta_ctrl=None,
+    params=None,
     max_order=3,
     *,
+    s_query=None,
     side="right",
     frame: jets.Frame = "body",
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
+    if delta_ctrl is None:
+        delta_ctrl = jnp.zeros_like(jnp.asarray(base_ctrl_qt)[..., 1:])
     knots, base_ctrl_qt, delta_ctrl, params = map(
         jnp.asarray, (knots, base_ctrl_qt, delta_ctrl, params)
     )
@@ -484,13 +548,20 @@ def chronopath_se3_jets(
     degree,
     knots,
     base_ctrl_qt,
-    delta_ctrl,
-    params,
+    delta_ctrl=None,
+    params=None,
     *,
+    s_query=None,
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
     return _chronopath(
         eval_se3_jets,
         None,
@@ -509,14 +580,21 @@ def chronopath_split_se3_jets(
     degree,
     knots,
     base_ctrl_qt,
-    delta_ctrl,
-    params,
+    delta_ctrl=None,
+    params=None,
     *,
+    s_query=None,
     side="right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
     return _chronopath(
         split_se3_eval_jets,
         side,
@@ -532,6 +610,12 @@ def chronopath_split_se3_jets(
 
 
 __all__ = [
+    "so3_exp",
+    "se3_exp",
+    "so3_rplus",
+    "se3_rplus",
+    "split_se3_rplus",
+    "rot6d_to_quat",
     "ChronoPathSE3Jets",
     "ChronoPathSE3JetsFull",
     "ChronoPathSE3JetsWithJerk",

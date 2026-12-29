@@ -12,7 +12,7 @@ pub(crate) mod spline;
 
 pub use crate::error::LieError;
 #[cfg(all(feature = "diff", feature = "linalg"))]
-pub use crate::fit::{FitOptions, FitResult};
+pub use crate::fit::{BatchFitResult, FitOptions, FitResult};
 pub use crate::lie::se3::SE3;
 pub use crate::lie::so3::SO3;
 #[cfg(all(feature = "diff", feature = "linalg"))]

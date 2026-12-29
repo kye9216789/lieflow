@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      cuda:
+        description: Run CUDA suites on a self-hosted Linux GPU runner
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -117,6 +123,38 @@ jobs:
           run_suite /tmp/pytest-jax32.xml env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 pytest tests/python/test_jax_autograd.py
           run_suite /tmp/pytest-g364.xml env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=1 pytest tests/python/test_g3.py
           run_suite /tmp/pytest-g332.xml env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 pytest tests/python/test_g3.py
+          for mode in 0 1; do
+            run_suite "/tmp/pytest-g4-${mode}.xml" env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64="$mode" pytest tests/python/test_g4.py
+          done
+
+  cuda-tests:
+    if: github.event_name == 'workflow_dispatch' && inputs.cuda
+    runs-on: [self-hosted, linux, x64, gpu]
+    env:
+      PYTHONSAFEPATH: "1"
+      XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+      TRITON_DEFAULT_FP_FUSION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@1.90.0
+      - run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/lieflow-cuda-$GITHUB_RUN_ID"
+          source "$RUNNER_TEMP/lieflow-cuda-$GITHUB_RUN_ID/bin/activate"
+          trap 'rm -rf "$VIRTUAL_ENV"' EXIT
+          python -m pip install "maturin[patchelf]>=1.10,<2" numpy pytest torch
+          maturin develop --release --features cuda
+          pytest tests/python/test_cuda_torch.py tests/python/test_cuda_g4.py --junitxml="$VIRTUAL_ENV/gpu.xml"
+          python - <<'PYTHON'
+          import os
+          import xml.etree.ElementTree as ET
+          report = ET.parse(os.path.join(os.environ["VIRTUAL_ENV"], "gpu.xml"))
+          assert sum(int(s.attrib["tests"]) for s in report.iter("testsuite")) > 0
+          assert not list(report.iter("skipped"))
+          PYTHON
 
   deny:
     runs-on: ubuntu-latest

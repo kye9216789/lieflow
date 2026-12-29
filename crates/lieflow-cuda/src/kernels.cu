@@ -411,3 +411,42 @@ BOTH(rel_twists)
 BOTH(forward_jets)
 BOTH(backward_sample_vjp)
 BOTH(pullback_delta_ctrl)
+TT D void group_pose(Config c, Buffers<T> b, int i) {
+  if (i >= c.n) return;
+  int j = i * (c.d + 1);
+  auto x = twist(b.delta + i * c.d, c.d);
+  auto step = exponential(x);
+  Pose<T> base = {1, {}, {}};
+  T len = 1;
+  if (c.basebatch) {
+    auto a = b.base + j;
+    base = {a[0], read3(a + 1), c.d == 6 ? read3(a + 4) : V<T>{}};
+    len = hypot(base.r, norm(base.q));
+    base.r /= len;
+    base.q = base.q * (1 / len);
+  }
+  auto y = base * step;
+  auto out = b.out + j;
+  if (!c.back) {
+    out[0] = y.r;
+    y.q.save(out + 1);
+    if (c.d == 6) y.t.save(out + 4);
+  } else {
+    auto h = read3(out + 1);
+    auto w = (h * y.r - y.q * out[0] - cross(y.q, h)) * T(.5);
+    X<T> g = {c.d == 6 ? y.inv().rot(read3(out + 4)) : V<T>{}, w};
+    auto dx = b.gd + i * c.d;
+    jrT(x, g).save(dx, c.d);
+    for (int k = 0; k < c.d; ++k)
+      if (!isfinite(dx[k])) atomicOr(b.status, 4u);
+    if (!c.basebatch) return;
+    auto r = step.invAdjT(g);
+    out = b.eta + j;
+    out[0] = -2 * dot(base.q, r.w) / len;
+    ((r.w * base.r + cross(base.q, r.w)) * (2 / len)).save(out + 1);
+    if (c.d == 6) base.rot(r.v).save(out + 4);
+  }
+  for (int k = 0; k <= c.d; ++k)
+    if (!isfinite(out[k])) atomicOr(b.status, 4u);
+}
+BOTH(group_pose)

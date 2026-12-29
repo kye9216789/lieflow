@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from lieflow import _groups
 from lieflow import _jets as jets
 from lieflow._jets import (
     ChronoPathSE3Jets,
@@ -620,6 +621,159 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
     _cuda_dispatch.impl("r3_jets", _guard_r3, "AutogradCUDA", with_keyset=True)
 
 
+def _launch_group(base, x, bar=None):
+    width = x.shape[-1]
+    if width not in (3, 6) or x.dtype not in (torch.float32, torch.float64):
+        raise ValueError("Invalid group tangent")
+    shape = (*x.shape[:-1], width + 1)
+    has_base = base.ndim != 1 or base.shape[0] != 0
+    if has_base and base.shape != shape:
+        raise ValueError("Invalid group base")
+    if bar is not None and bar.shape != shape:
+        raise ValueError("Invalid group cotangent")
+    status = x.new_zeros((1,), dtype=torch.uint32)
+    args = (base, x) if has_base else (x,)
+    if bar is None:
+        y = x.new_empty(shape)
+        args += (y,)
+        result = (y, status)
+    else:
+        db, dx = torch.empty_like(base), torch.empty_like(x)
+        args += (bar.resolve_neg().contiguous(),)
+        args += (db, dx) if has_base else (dx,)
+        result = (db, dx, status)
+    if x.numel():
+        with torch.cuda.device(x.device):
+            _core._cuda_group_tensors(
+                x.device.index,
+                [
+                    x.numel() // width,
+                    width,
+                    int(has_base),
+                    int(x.dtype == torch.float64),
+                ],
+                (*args, status.view(torch.int32)),
+                bar is not None,
+                _NVRTC,
+            )
+    return result
+
+
+if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_group_tensors"):
+
+    @torch.library.custom_op("lieflow::group", mutates_args=(), device_types="cuda")
+    def _group(
+        base: torch.Tensor, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return _launch_group(base, x)
+
+    @_group.register_fake
+    def _fake_group(base, x):
+        return x.new_empty((*x.shape[:-1], x.shape[-1] + 1)), x.new_empty(
+            (1,), dtype=torch.uint32
+        )
+
+    @torch.library.custom_op("lieflow::group_vjp", mutates_args=(), device_types="cuda")
+    def _group_vjp(
+        base: torch.Tensor, x: torch.Tensor, bar: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return _launch_group(base, x, bar)
+
+    @_group_vjp.register_fake
+    def _fake_group_vjp(base, x, bar):
+        return (
+            torch.empty_like(base),
+            torch.empty_like(x),
+            x.new_empty((1,), dtype=torch.uint32),
+        )
+
+    def _setup_group(ctx, inputs, output):
+        ctx.save_for_backward(*inputs)
+        ctx.mark_non_differentiable(output[1])
+
+    def _back_group(ctx, bar, status):
+        if torch.is_grad_enabled():
+            raise NotImplementedError("CUDA group create_graph=True is unsupported")
+        db, dx, _ = _group_vjp(*ctx.saved_tensors, bar)
+        return db, dx
+
+    _group.register_autograd(_back_group, setup_context=_setup_group)
+    _group_impl = torch._library.autograd.make_autograd_impl(
+        torch.ops.lieflow.group.default, _group
+    )
+
+    def _guard_group(keyset, base, x):
+        _reject_forward_ad(base, x)
+        return _group_impl(keyset, base, x)
+
+    _cuda_dispatch.impl("group", _guard_group, "AutogradCUDA", with_keyset=True)
+
+
+def _pose_op(x, width, base=None):
+    x = _real(x)
+    if x.shape[-1] != width:
+        raise ValueError("Invalid tangent width")
+    if base is not None:
+        base = _real(base)
+        if base.shape[-1] != width + 1 or base.device != x.device:
+            raise ValueError("Invalid base pose")
+        dtype = torch.promote_types(base.dtype, x.dtype)
+        base, x = base.to(dtype), x.to(dtype)
+    if not x.is_cuda:
+        return (
+            _groups.exp(torch, x, width)
+            if base is None
+            else _groups.plus(torch, base, x, width)
+        )
+    if not hasattr(_core, "_cuda_group_tensors") or not hasattr(
+        torch.library, "custom_op"
+    ):
+        raise RuntimeError(
+            "CUDA group operations require lieflow-py/cuda and torch.library.custom_op"
+        )
+    if base is None:
+        base = x.new_empty((0,))
+    else:
+        shape = torch.broadcast_shapes(base.shape[:-1], x.shape[:-1])
+        base = base.expand(*shape, width + 1)
+        x = x.expand(*shape, width)
+    _reject_forward_ad(base, x)
+    return _group(base.resolve_neg().contiguous(), x.resolve_neg().contiguous())[0]
+
+
+def _real(x):
+    if x.dtype not in (torch.float64, torch.float32, torch.bfloat16):
+        raise TypeError("Expected FP64, FP32 or BF16")
+    return x.float() if x.dtype == torch.bfloat16 else x
+
+
+def so3_exp(omega):
+    return _pose_op(omega, 3)
+
+
+def so3_rplus(base_quat, omega):
+    return _pose_op(omega, 3, base_quat)
+
+
+def se3_exp(xi):
+    return _pose_op(xi, 6)
+
+
+def se3_rplus(base_pose, xi):
+    return _pose_op(xi, 6, base_pose)
+
+
+def split_se3_rplus(base_pose, xi):
+    if base_pose.shape[-1] != 7 or xi.shape[-1] != 6:
+        raise ValueError("Invalid split pose or tangent")
+    q = so3_rplus(base_pose[..., :4], xi[..., 3:])
+    return torch.cat((q, _real(base_pose[..., 4:]) + _real(xi[..., :3])), -1)
+
+
+def rot6d_to_quat(rot6d):
+    return _groups.rot6d(torch, _real(rot6d), _quat)
+
+
 def _quat(r):
     a, b, c, d, e, f, g, h, i = r.flatten(-2).unbind(-1)
     rows = torch.stack(
@@ -634,12 +788,17 @@ def _quat(r):
         ],
         -2,
     )
-    idx = rows.diagonal(dim1=-2, dim2=-1).argmax(-1, keepdim=True)
+    idx = torch.stack(
+        (1 + a + e + i, 1 + a - e - i, 1 - a + e - i, 1 - a - e + i), -1
+    ).argmax(-1, keepdim=True)
     q = rows.gather(-2, idx.unsqueeze(-1).expand(*idx.shape, 4)).squeeze(-2)
     return torch.nn.functional.normalize(q, dim=-1)
 
 
 def _evaluate(p, k, b, d, u, order, width, return_status=False, left=False):
+    implicit = d is None
+    if implicit:
+        d = b.new_zeros((*b.shape[:-1], width))
     single = d.ndim == 2
     if d.ndim not in (2, 3) or d.shape[-1] != width:
         raise ValueError("Invalid control shape")
@@ -681,6 +840,14 @@ def _evaluate(p, k, b, d, u, order, width, return_status=False, left=False):
         or k.size(1) != n + p + 1
     ):
         raise ValueError("Invalid base or knot shape")
+    if b.requires_grad or (
+        not d.is_cuda
+        and not torch.compiler.is_compiling()
+        and torch.autograd.forward_ad.unpack_dual(b).tangent is not None
+    ):
+        effective = b if implicit else (so3_rplus if width == 3 else se3_rplus)(b, d)
+        b, local = _groups.local_coordinates(torch, effective, torch.detach)
+        d = local.to(d.dtype)
     if d.is_cuda:
         if not hasattr(_core, "_cuda_prewarm") or not hasattr(
             torch.library, "custom_op"
@@ -762,14 +929,21 @@ def eval_so3_jets(
     degree: int,
     knots: torch.Tensor,
     base_ctrl_q: torch.Tensor,
-    delta_ctrl: torch.Tensor,
-    params: torch.Tensor,
+    delta_ctrl: torch.Tensor = None,
+    params: torch.Tensor = None,
     max_order: int = 3,
     *,
+    s_query=None,
     side="right",
     frame: jets.Frame = "body",
     return_status: bool = False,
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
     if side not in ("left", "right"):
         raise ValueError("side must be left or right")
     values = _evaluate(
@@ -798,13 +972,20 @@ def eval_se3_jets(
     degree: int,
     knots: torch.Tensor,
     base_ctrl_qt: torch.Tensor,
-    delta_ctrl: torch.Tensor,
-    params: torch.Tensor,
+    delta_ctrl: torch.Tensor = None,
+    params: torch.Tensor = None,
     max_order: int = 3,
     *,
+    s_query=None,
     frame: jets.Frame = "body",
     return_status: bool = False,
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
     values = _evaluate(
         int(degree),
         knots,
@@ -834,14 +1015,23 @@ def split_se3_eval_jets(
     degree,
     knots,
     base_ctrl_qt,
-    delta_ctrl,
-    params,
+    delta_ctrl=None,
+    params=None,
     max_order=3,
     *,
+    s_query=None,
     side="right",
     frame: jets.Frame = "body",
     return_status=False,
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
+    if delta_ctrl is None:
+        delta_ctrl = torch.zeros_like(base_ctrl_qt[..., 1:]).contiguous()
     if base_ctrl_qt.shape[-1] != 7 or delta_ctrl.shape[-1] != 6:
         raise ValueError(
             "Expected poses with seven components and six-component tangents"
@@ -954,14 +1144,21 @@ def chronopath_se3_jets(
     degree,
     knots,
     base_ctrl_qt,
-    delta_ctrl,
-    params,
+    delta_ctrl=None,
+    params=None,
     *,
+    s_query=None,
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
     return_status=False,
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
     return _chronopath(
         eval_se3_jets,
         None,
@@ -981,15 +1178,22 @@ def chronopath_split_se3_jets(
     degree,
     knots,
     base_ctrl_qt,
-    delta_ctrl,
-    params,
+    delta_ctrl=None,
+    params=None,
     *,
+    s_query=None,
     side="right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
     return_status=False,
 ):
+    if s_query is not None:
+        if params is not None:
+            raise TypeError("Pass only one query array")
+        params = s_query
+    if params is None:
+        raise TypeError("Missing query array")
     return _chronopath(
         split_se3_eval_jets,
         side,
@@ -1006,6 +1210,12 @@ def chronopath_split_se3_jets(
 
 
 __all__ = [
+    "so3_exp",
+    "se3_exp",
+    "so3_rplus",
+    "se3_rplus",
+    "split_se3_rplus",
+    "rot6d_to_quat",
     "ChronoPathSE3Jets",
     "ChronoPathSE3JetsFull",
     "ChronoPathSE3JetsWithJerk",

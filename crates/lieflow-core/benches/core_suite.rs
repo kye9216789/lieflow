@@ -77,6 +77,8 @@ fn batch_mode_label() -> &'static str {
 }
 
 fn bench_lie_primitives(c: &mut Criterion) {
+    #[cfg(all(feature = "diff", feature = "linalg"))]
+    bench_fit(c);
     let axis = [0.36, -0.48, 0.80];
     let rho = [0.75, -0.40, 1.10];
     let regimes = [
@@ -702,3 +704,64 @@ criterion_group!(
 );
 
 criterion_main!(benches);
+
+#[cfg(all(feature = "diff", feature = "linalg"))]
+fn bench_fit(c: &mut Criterion) {
+    use lieflow_core::{uniform_clamped_knots, FitOptions, SplitSE3Spline};
+    let mut group = c.benchmark_group("fit_lsq");
+    let options = FitOptions {
+        pin_start: 1,
+        ..Default::default()
+    };
+    for n in [8, 16] {
+        let m = 2 * n;
+        let knots = uniform_clamped_knots(3, n).unwrap();
+        let params: Vec<_> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+        let poses = make_se3_poses(m);
+        let init: Vec<_> = (0..n).map(|i| poses[i * (m - 1) / (n - 1)]).collect();
+        macro_rules! measure {
+            ($s:ty,$label:literal,$poses:ident,$init:ident) => {
+                group.throughput(Throughput::Elements(1));
+                group.bench_function(format!("{}/{m}x{n}", $label), |b| {
+                    b.iter(|| {
+                        <$s>::fit_lsq(
+                            3,
+                            knots.clone(),
+                            &params,
+                            &$poses,
+                            Some(&$init),
+                            None,
+                            options,
+                        )
+                        .unwrap()
+                    })
+                });
+                if n == 16 {
+                    let targets = $poses.repeat(256);
+                    let controls = $init.repeat(256);
+                    group.throughput(Throughput::Elements(256));
+                    group.bench_function(format!("{}/batch256", $label), |b| {
+                        b.iter(|| {
+                            <$s>::fit_lsq_batch(
+                                3,
+                                &knots,
+                                &params,
+                                &targets,
+                                Some(&controls),
+                                None,
+                                options,
+                            )
+                            .unwrap()
+                        })
+                    });
+                }
+            };
+        }
+        let rotations: Vec<_> = poses.iter().map(SE3::rotation).collect();
+        let initial: Vec<_> = init.iter().map(SE3::rotation).collect();
+        measure!(SO3Spline, "so3", rotations, initial);
+        measure!(SE3Spline, "se3", poses, init);
+        measure!(SplitSE3Spline, "split", poses, init);
+    }
+    group.finish();
+}

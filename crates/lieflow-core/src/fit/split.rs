@@ -1,5 +1,5 @@
 use crate::linalg::{solve_translation_lsq, DenseMatrix};
-use crate::{FitOptions, FitResult, LieError, SO3Spline, Side, SplitSE3Spline, SE3};
+use crate::{FitOptions, FitResult, LieError, Side, SplitSE3Spline, SE3};
 use rtgeomdl_basis::basis::find_span_side;
 
 impl SplitSE3Spline {
@@ -12,8 +12,30 @@ impl SplitSE3Spline {
         weights: Option<&[f64]>,
         options: FitOptions,
     ) -> Result<FitResult<Self>, LieError> {
+        Self::fit_with_scratch(
+            degree,
+            knots,
+            params,
+            targets,
+            initial,
+            weights,
+            options,
+            &mut super::solver::Scratch::default(),
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fit_with_scratch(
+        degree: usize,
+        knots: Vec<f64>,
+        params: &[f64],
+        targets: &[SE3],
+        initial: Option<&[SE3]>,
+        weights: Option<&[f64]>,
+        options: FitOptions,
+        scratch: &mut super::solver::Scratch,
+    ) -> Result<FitResult<Self>, LieError> {
         let rotations = |poses: &[SE3]| poses.iter().map(SE3::rotation).collect::<Vec<_>>();
-        let fit = SO3Spline::fit_lsq(
+        let fit = super::solver::fit_lsq_impl::<crate::SO3, 3>(
             degree,
             knots,
             params,
@@ -21,6 +43,7 @@ impl SplitSE3Spline {
             initial.map(rotations).as_deref(),
             weights,
             options,
+            scratch,
         )?;
         let n = fit.spline.num_control_poses();
         let start = options.pin_start;

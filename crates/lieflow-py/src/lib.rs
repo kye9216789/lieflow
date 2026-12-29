@@ -1427,6 +1427,10 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     #[cfg(feature = "cuda")]
     {
+        m.add_function(wrap_pyfunction!(
+            lieflow_cuda::tensors::_cuda_group_tensors,
+            m
+        )?)?;
         use lieflow_cuda::tensors::{
             _cuda_launch_backward_tensors, _cuda_launch_forward_tensors, _cuda_prewarm,
         };
@@ -1460,6 +1464,7 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(so3_jet_jacobian_csr, m)?)?;
     m.add_function(wrap_pyfunction!(se3_jet_jacobian_csr, m)?)?;
     m.add_function(wrap_pyfunction!(fit_py::fit_so3_lsq, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_py::fit_batch, m)?)?;
     m.add_function(wrap_pyfunction!(fit_py::fit_se3_lsq, m)?)?;
     Ok(())
 }

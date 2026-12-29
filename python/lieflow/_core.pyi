@@ -206,3 +206,21 @@ def _cuda_launch_forward_tensors(device: int, config: list[int], buffers: tuple[
 def _cuda_launch_backward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str, *, left: bool = False) -> None: ...
 
 def _cuda_r3_tensors(device: int, config: list[int], buffers: tuple[object, ...], back: bool, nvrtc: str) -> None: ...
+
+def fit_batch(
+    kind: int,
+    degree: int,
+    knots: NDArray[np.float64],
+    params: NDArray[np.float64],
+    poses: NDArray[np.float64],
+    initial: Optional[NDArray[np.float64]],
+    weights: Optional[NDArray[np.float64]],
+    pin_start: int,
+    pin_end: int,
+    initial_damping: float,
+    smoothness_weight: float,
+    max_iters: int,
+    grad_tol: float,
+    step_tol: float,
+    rel_cost_tol: float,
+) -> tuple[list[float], list[bool], list[int], list[float], list[float]]: ...
