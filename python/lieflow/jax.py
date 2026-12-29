@@ -332,15 +332,23 @@ def chronopath_se3_jets(
     delta_ctrl: Any,
     params: Any,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    params_arr = _as_real_float_array(params)
+    lead_shape = params_arr.shape
+    flat_params = params_arr.reshape((-1,))
     rot, trans, xi_s, xi_ss, _ = eval_se3_jets(
         degree,
         knots,
         base_ctrl_qt,
         delta_ctrl,
-        params,
+        flat_params,
         max_order=2,
     )
-    return (rot, trans, xi_s, xi_ss)
+    return (
+        rot.reshape((*lead_shape, 3, 3)),
+        trans.reshape((*lead_shape, 3)),
+        xi_s.reshape((*lead_shape, 6)),
+        xi_ss.reshape((*lead_shape, 6)),
+    )
 
 
 __all__ = [

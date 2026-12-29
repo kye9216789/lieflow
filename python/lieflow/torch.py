@@ -15,7 +15,7 @@ def _to_c_f64(tensor: torch.Tensor) -> NDArray[np.float64]:
         while torch._C._functorch.is_functorch_wrapped_tensor(cur):
             cur = torch._C._functorch.get_unwrapped(cur)
         primal, _ = torch.autograd.forward_ad.unpack_dual(cur)
-        return np.ascontiguousarray(primal.detach().cpu().numpy(), dtype=np.float64)
+        return np.ascontiguousarray(primal.detach().resolve_neg().cpu().numpy(), dtype=np.float64)
 
 
 def _opt_to_c_f64(tensor: Optional[torch.Tensor]) -> Optional[NDArray[np.float64]]:
@@ -29,7 +29,12 @@ def _from_f64(
     dtype: torch.dtype,
     device: torch.device,
 ) -> torch.Tensor:
-    return torch.from_numpy(np.ascontiguousarray(arr)).to(device=device, dtype=dtype).contiguous()
+    return (
+        torch.from_numpy(np.ascontiguousarray(arr))
+        .to(dtype=dtype)
+        .to(device=device)
+        .contiguous()
+    )
 
 
 def mask_where(mask: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
@@ -312,19 +317,22 @@ def chronopath_se3_jets(
     delta_ctrl: torch.Tensor,
     params: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    params_t = params if isinstance(params, torch.Tensor) else torch.as_tensor(params)
+    lead_shape = tuple(params_t.shape)
+    flat_params = params_t.reshape(-1)
     rot, trans, xi_s, xi_ss, _ = eval_se3_jets(
         degree,
         knots,
         base_ctrl_qt,
         delta_ctrl,
-        params,
+        flat_params,
         max_order=2,
     )
     return (
-        rot.contiguous(),
-        trans.contiguous(),
-        xi_s.contiguous(),
-        xi_ss.contiguous(),
+        rot.reshape((*lead_shape, 3, 3)).contiguous(),
+        trans.reshape((*lead_shape, 3)).contiguous(),
+        xi_s.reshape((*lead_shape, 6)).contiguous(),
+        xi_ss.reshape((*lead_shape, 6)).contiguous(),
     )
 
 
