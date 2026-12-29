@@ -3,6 +3,13 @@ use crate::error::LieError;
 pub(crate) const SMALL_ANGLE_THRESHOLD: f64 = 1.6;
 pub(crate) const SMALL_ANGLE_THRESHOLD_SQ: f64 = SMALL_ANGLE_THRESHOLD * SMALL_ANGLE_THRESHOLD;
 pub(crate) const JACOBIAN_SINGULARITY_TOL: f64 = 1e-12;
+const MAX_SINGULARITY_TOL: f64 = 1.0e-6;
+
+pub(crate) fn jacobian_singularity_tol(half_angle: f64) -> f64 {
+    JACOBIAN_SINGULARITY_TOL
+        .max(16.0 * f64::EPSILON * half_angle)
+        .min(MAX_SINGULARITY_TOL)
+}
 
 fn horner(x: f64, coeffs: &[f64]) -> f64 {
     let mut acc = 0.0;
@@ -106,7 +113,7 @@ pub(crate) fn half_theta_cot_half_theta_coeff(theta: f64) -> Result<f64, LieErro
     } else {
         let half = 0.5 * theta;
         let sin_half = half.sin();
-        if sin_half.abs() <= JACOBIAN_SINGULARITY_TOL {
+        if sin_half.abs() <= jacobian_singularity_tol(half) {
             return Err(LieError::JacobianSingularity { angle: theta });
         }
         let inv_t = 1.0 / theta;

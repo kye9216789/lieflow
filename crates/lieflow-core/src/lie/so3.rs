@@ -5,8 +5,8 @@ use crate::lie::mat::{
     vec3_cross, vec3_neg, vec3_norm_and_unit,
 };
 use crate::lie::taylor::{
-    half_theta_cot_half_theta_coeff, one_minus_cos_over_theta_sq, sin_over_theta,
-    theta_minus_sin_over_theta_cubed, JACOBIAN_SINGULARITY_TOL, SMALL_ANGLE_THRESHOLD,
+    half_theta_cot_half_theta_coeff, jacobian_singularity_tol, one_minus_cos_over_theta_sq,
+    sin_over_theta, theta_minus_sin_over_theta_cubed, SMALL_ANGLE_THRESHOLD,
 };
 
 const ROTATION_MATRIX_TOL: f64 = 1e-6;
@@ -311,7 +311,7 @@ impl SO3 {
         }
         let half = 0.5 * theta;
         let sin_half = half.sin();
-        if sin_half.abs() <= JACOBIAN_SINGULARITY_TOL {
+        if sin_half.abs() <= jacobian_singularity_tol(half) {
             return Err(LieError::JacobianSingularity { angle: theta });
         }
         let gamma = (half * half.cos()) / sin_half;

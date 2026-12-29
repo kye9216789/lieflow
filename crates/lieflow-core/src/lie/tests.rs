@@ -1,4 +1,4 @@
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use crate::error::LieError;
 use crate::lie::mat::{
@@ -556,6 +556,47 @@ fn jacobian_singularity_at_two_pi_and_smooth_at_pi() {
         SO3::left_jacobian_inv(&four_pi_omega),
         Err(LieError::JacobianSingularity { .. })
     ));
+
+    for &k in &[1_u64, 2, 3, 8192, 10_000, 159_155, 1_000_000] {
+        let a = (k as f64) * TAU;
+        let omega = [0.0, 0.0, a];
+        let xi = [1.0, 2.0, 3.0, 0.0, 0.0, a];
+        assert!(
+            matches!(
+                SO3::left_jacobian_inv(&omega),
+                Err(LieError::JacobianSingularity { angle }) if (angle - a).abs() <= 4.0 * EPS * a
+            ),
+            "SO3::left_jacobian_inv failed to detect singularity at k={k}"
+        );
+        assert!(
+            matches!(
+                SO3::right_jacobian_inv(&omega),
+                Err(LieError::JacobianSingularity { angle }) if (angle - a).abs() <= 4.0 * EPS * a
+            ),
+            "SO3::right_jacobian_inv failed to detect singularity at k={k}"
+        );
+        assert!(
+            matches!(
+                SE3::left_jacobian_inv(&xi),
+                Err(LieError::JacobianSingularity { angle }) if (angle - a).abs() <= 4.0 * EPS * a
+            ),
+            "SE3::left_jacobian_inv failed to detect singularity at k={k}"
+        );
+        assert!(
+            matches!(
+                SE3::right_jacobian_inv(&xi),
+                Err(LieError::JacobianSingularity { angle }) if (angle - a).abs() <= 4.0 * EPS * a
+            ),
+            "SE3::right_jacobian_inv failed to detect singularity at k={k}"
+        );
+    }
+
+    let near_two_pi = [0.0, 0.0, TAU - 1e-3];
+    assert!(SO3::left_jacobian_inv(&near_two_pi).is_ok());
+    assert!(SO3::right_jacobian_inv(&near_two_pi).is_ok());
+    let near_two_pi_xi = [1.0, 2.0, 3.0, 0.0, 0.0, TAU - 1e-3];
+    assert!(SE3::left_jacobian_inv(&near_two_pi_xi).is_ok());
+    assert!(SE3::right_jacobian_inv(&near_two_pi_xi).is_ok());
 }
 
 #[test]
