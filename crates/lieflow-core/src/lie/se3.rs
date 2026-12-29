@@ -1,0 +1,298 @@
+use crate::error::LieError;
+use crate::lie::mat::{
+    mat3_add, mat3_mul, mat3_mul_vec, mat3_neg, mat3_scale, mat3_zero, mat4_all_finite,
+    mat6_all_finite, mat6_from_blocks, mat6_identity, mat6_neg, vec3_add, vec3_all_finite,
+    vec3_neg, vec3_norm_sq, vec6_all_finite,
+};
+use crate::lie::so3::SO3;
+use crate::lie::taylor::se3_q_coeffs;
+
+const TRANSFORM_BOTTOM_ROW_TOL: f64 = 1e-6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SE3 {
+    rotation: SO3,
+    translation: [f64; 3],
+}
+
+impl Default for SE3 {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl SE3 {
+    pub fn identity() -> Self {
+        Self {
+            rotation: SO3::identity(),
+            translation: [0.0, 0.0, 0.0],
+        }
+    }
+
+    pub fn from_rot_trans(rotation: SO3, translation: [f64; 3]) -> Result<Self, LieError> {
+        if !vec3_all_finite(&translation) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(Self {
+            rotation,
+            translation,
+        })
+    }
+
+    pub fn from_matrix(m: &[[f64; 4]; 4]) -> Result<Self, LieError> {
+        if !mat4_all_finite(m) {
+            return Err(LieError::NonFiniteInput);
+        }
+        if m[3][0].abs() > TRANSFORM_BOTTOM_ROW_TOL
+            || m[3][1].abs() > TRANSFORM_BOTTOM_ROW_TOL
+            || m[3][2].abs() > TRANSFORM_BOTTOM_ROW_TOL
+            || (m[3][3] - 1.0).abs() > TRANSFORM_BOTTOM_ROW_TOL
+        {
+            return Err(LieError::InvalidTransformMatrix);
+        }
+        let rot_mat = [
+            [m[0][0], m[0][1], m[0][2]],
+            [m[1][0], m[1][1], m[1][2]],
+            [m[2][0], m[2][1], m[2][2]],
+        ];
+        let rotation = SO3::from_matrix(&rot_mat)?;
+        let translation = [m[0][3], m[1][3], m[2][3]];
+        Ok(Self {
+            rotation,
+            translation,
+        })
+    }
+
+    pub fn to_matrix(&self) -> [[f64; 4]; 4] {
+        let r = self.rotation.to_matrix();
+        let t = self.translation;
+        [
+            [r[0][0], r[0][1], r[0][2], t[0]],
+            [r[1][0], r[1][1], r[1][2], t[1]],
+            [r[2][0], r[2][1], r[2][2], t[2]],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    }
+
+    pub fn rotation(&self) -> SO3 {
+        self.rotation
+    }
+
+    pub fn translation(&self) -> [f64; 3] {
+        self.translation
+    }
+
+    pub fn compose(&self, other: &Self) -> Self {
+        let rotation = self.rotation.compose(&other.rotation);
+        let translation = vec3_add(&self.rotation.act(&other.translation), &self.translation);
+        Self {
+            rotation,
+            translation,
+        }
+    }
+
+    pub fn inverse(&self) -> Self {
+        let rot_inv = self.rotation.inverse();
+        let trans_inv = vec3_neg(&rot_inv.act(&self.translation));
+        Self {
+            rotation: rot_inv,
+            translation: trans_inv,
+        }
+    }
+
+    pub fn act(&self, p: &[f64; 3]) -> [f64; 3] {
+        vec3_add(&self.rotation.act(p), &self.translation)
+    }
+
+    pub fn hat(xi: &[f64; 6]) -> [[f64; 4]; 4] {
+        let rho = [xi[0], xi[1], xi[2]];
+        let theta = [xi[3], xi[4], xi[5]];
+        let omega = SO3::hat(&theta);
+        [
+            [omega[0][0], omega[0][1], omega[0][2], rho[0]],
+            [omega[1][0], omega[1][1], omega[1][2], rho[1]],
+            [omega[2][0], omega[2][1], omega[2][2], rho[2]],
+            [0.0, 0.0, 0.0, 0.0],
+        ]
+    }
+
+    pub fn vee(mat: &[[f64; 4]; 4]) -> [f64; 6] {
+        let rot_block = [
+            [mat[0][0], mat[0][1], mat[0][2]],
+            [mat[1][0], mat[1][1], mat[1][2]],
+            [mat[2][0], mat[2][1], mat[2][2]],
+        ];
+        let theta = SO3::vee(&rot_block);
+        [
+            mat[0][3], mat[1][3], mat[2][3], theta[0], theta[1], theta[2],
+        ]
+    }
+
+    pub fn exp(xi: &[f64; 6]) -> Result<Self, LieError> {
+        if !vec6_all_finite(xi) {
+            return Err(LieError::NonFiniteInput);
+        }
+        let rho = [xi[0], xi[1], xi[2]];
+        let theta = [xi[3], xi[4], xi[5]];
+        let rotation = SO3::exp(&theta)?;
+        let jl = SO3::left_jacobian(&theta)?;
+        let translation = mat3_mul_vec(&jl, &rho);
+        if !vec3_all_finite(&translation) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(Self {
+            rotation,
+            translation,
+        })
+    }
+
+    pub fn log(&self) -> Result<[f64; 6], LieError> {
+        let theta = self.rotation.log();
+        let jl_inv = SO3::left_jacobian_inv(&theta)?;
+        let rho = mat3_mul_vec(&jl_inv, &self.translation);
+        if !vec3_all_finite(&rho) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok([rho[0], rho[1], rho[2], theta[0], theta[1], theta[2]])
+    }
+
+    pub fn adjoint(&self) -> [[f64; 6]; 6] {
+        let r = self.rotation.to_matrix();
+        let t_hat_r = mat3_mul(&SO3::hat(&self.translation), &r);
+        mat6_from_blocks(&r, &t_hat_r, &mat3_zero(), &r)
+    }
+
+    fn left_q_block(rho: &[f64; 3], theta: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
+        let theta_sq = vec3_norm_sq(theta);
+        if !theta_sq.is_finite() {
+            return Err(LieError::NonFiniteInput);
+        }
+        let (c1, c2, c3) = se3_q_coeffs(theta_sq);
+        let omega = SO3::hat(theta);
+        let p = SO3::hat(rho);
+        let omega2 = mat3_mul(&omega, &omega);
+        let op = mat3_mul(&omega, &p);
+        let po = mat3_mul(&p, &omega);
+        let opo = mat3_mul(&op, &omega);
+        let o2p = mat3_mul(&omega2, &p);
+        let po2 = mat3_mul(&p, &omega2);
+        let opo2 = mat3_mul(&op, &omega2);
+        let o2po = mat3_mul(&o2p, &omega);
+
+        let term0 = mat3_scale(0.5, &p);
+        let term1 = mat3_scale(c1, &mat3_add(&mat3_add(&op, &po), &opo));
+        let term2 = mat3_scale(
+            c2,
+            &mat3_add(&mat3_add(&o2p, &po2), &mat3_scale(-3.0, &opo)),
+        );
+        let term3 = mat3_scale(c3, &mat3_add(&opo2, &o2po));
+        Ok(mat3_add(
+            &mat3_add(&term0, &term1),
+            &mat3_add(&term2, &term3),
+        ))
+    }
+
+    pub fn left_jacobian(xi: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        if !vec6_all_finite(xi) {
+            return Err(LieError::NonFiniteInput);
+        }
+        let rho = [xi[0], xi[1], xi[2]];
+        let theta = [xi[3], xi[4], xi[5]];
+        let jl_rot = SO3::left_jacobian(&theta)?;
+        let q = Self::left_q_block(&rho, &theta)?;
+        let out = mat6_from_blocks(&jl_rot, &q, &mat3_zero(), &jl_rot);
+        if !mat6_all_finite(&out) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(out)
+    }
+
+    pub fn right_jacobian(xi: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        let neg_xi = [-xi[0], -xi[1], -xi[2], -xi[3], -xi[4], -xi[5]];
+        Self::left_jacobian(&neg_xi)
+    }
+
+    pub fn left_jacobian_inv(xi: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        if !vec6_all_finite(xi) {
+            return Err(LieError::NonFiniteInput);
+        }
+        let rho = [xi[0], xi[1], xi[2]];
+        let theta = [xi[3], xi[4], xi[5]];
+        let jl_inv = SO3::left_jacobian_inv(&theta)?;
+        let q = Self::left_q_block(&rho, &theta)?;
+        let upper_right = mat3_neg(&mat3_mul(&mat3_mul(&jl_inv, &q), &jl_inv));
+        let out = mat6_from_blocks(&jl_inv, &upper_right, &mat3_zero(), &jl_inv);
+        if !mat6_all_finite(&out) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(out)
+    }
+
+    pub fn right_jacobian_inv(xi: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        let neg_xi = [-xi[0], -xi[1], -xi[2], -xi[3], -xi[4], -xi[5]];
+        Self::left_jacobian_inv(&neg_xi)
+    }
+
+    pub fn rplus(&self, delta: &[f64; 6]) -> Result<Self, LieError> {
+        Ok(self.compose(&Self::exp(delta)?))
+    }
+
+    pub fn rminus(&self, other: &Self) -> Result<[f64; 6], LieError> {
+        other.inverse().compose(self).log()
+    }
+
+    pub fn lplus(delta: &[f64; 6], t: &Self) -> Result<Self, LieError> {
+        Ok(Self::exp(delta)?.compose(t))
+    }
+
+    pub fn lminus(&self, other: &Self) -> Result<[f64; 6], LieError> {
+        self.compose(&other.inverse()).log()
+    }
+
+    pub fn jacobian_compose_lhs(&self, rhs: &Self) -> [[f64; 6]; 6] {
+        rhs.inverse().adjoint()
+    }
+
+    pub fn jacobian_compose_rhs() -> [[f64; 6]; 6] {
+        mat6_identity()
+    }
+
+    pub fn jacobian_inverse(&self) -> [[f64; 6]; 6] {
+        mat6_neg(&self.adjoint())
+    }
+
+    pub fn jacobian_act_transform(&self, p: &[f64; 3]) -> [[f64; 6]; 3] {
+        let r = self.rotation.to_matrix();
+        let neg_r_p_hat = mat3_neg(&mat3_mul(&r, &SO3::hat(p)));
+        let mut out = [[0.0; 6]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                out[i][j] = r[i][j];
+                out[i][j + 3] = neg_r_p_hat[i][j];
+            }
+        }
+        out
+    }
+
+    pub fn jacobian_act_point(&self) -> [[f64; 3]; 3] {
+        self.rotation.to_matrix()
+    }
+
+    pub fn jacobian_rplus_lhs(delta: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        Ok(Self::exp(delta)?.inverse().adjoint())
+    }
+
+    pub fn jacobian_rplus_rhs(delta: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        Self::right_jacobian(delta)
+    }
+
+    pub fn jacobian_rminus_lhs(&self, other: &Self) -> Result<[[f64; 6]; 6], LieError> {
+        let tau = self.rminus(other)?;
+        Self::right_jacobian_inv(&tau)
+    }
+
+    pub fn jacobian_rminus_rhs(&self, other: &Self) -> Result<[[f64; 6]; 6], LieError> {
+        let tau = self.rminus(other)?;
+        Ok(mat6_neg(&Self::left_jacobian_inv(&tau)?))
+    }
+}

@@ -1,0 +1,191 @@
+use std::f64::consts::PI;
+use std::panic::catch_unwind;
+
+use lieflow_core::{LieError, SE3, SO3};
+
+#[test]
+fn adversarial_so3_zero_panic_and_clean_errors() {
+    let subnormal = f64::from_bits(1);
+    let half_min = f64::MIN_POSITIVE * 0.5;
+    let bad_scalars = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+    let result = catch_unwind(|| {
+        assert_eq!(
+            SO3::from_quaternion(0.0, 0.0, 0.0, 0.0),
+            Err(LieError::ZeroNormQuaternion)
+        );
+        assert_eq!(
+            SO3::from_quaternion(subnormal, 0.0, 0.0, 0.0),
+            Err(LieError::ZeroNormQuaternion)
+        );
+        assert_eq!(
+            SO3::from_quaternion(half_min, half_min, 0.0, 0.0),
+            Err(LieError::ZeroNormQuaternion)
+        );
+        assert_eq!(
+            SO3::from_quaternion(f64::MAX, 0.0, 0.0, 0.0),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SO3::from_quaternion(f64::MIN, f64::MAX, 0.0, 0.0),
+            Err(LieError::NonFiniteInput)
+        );
+
+        for &s in &bad_scalars {
+            assert_eq!(
+                SO3::from_quaternion(s, 0.0, 0.0, 0.0),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(SO3::exp(&[s, 0.0, 0.0]), Err(LieError::NonFiniteInput));
+            assert_eq!(
+                SO3::left_jacobian(&[0.0, s, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SO3::right_jacobian(&[0.0, 0.0, s]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SO3::left_jacobian_inv(&[s, 0.0, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SO3::right_jacobian_inv(&[0.0, s, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            let mut m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            m[1][2] = s;
+            assert_eq!(SO3::from_matrix(&m), Err(LieError::NonFiniteInput));
+        }
+
+        assert_eq!(
+            SO3::exp(&[f64::MAX, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SO3::left_jacobian(&[f64::MAX, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SO3::left_jacobian_inv(&[f64::MAX, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+
+        let r_sub = SO3::exp(&[subnormal, -subnormal, half_min]).unwrap();
+        assert!(r_sub.quaternion().iter().all(|x| x.is_finite()));
+        assert!(r_sub.log().iter().all(|x| x.is_finite()));
+
+        let reflection = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(matches!(
+            SO3::from_matrix(&reflection),
+            Err(LieError::InvalidRotationMatrix { det, .. }) if (det + 1.0).abs() < 1e-12
+        ));
+
+        let neg_identity = [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+        assert!(matches!(
+            SO3::from_matrix(&neg_identity),
+            Err(LieError::InvalidRotationMatrix { det, .. }) if (det + 1.0).abs() < 1e-12
+        ));
+
+        let scaled = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]];
+        assert!(matches!(
+            SO3::from_matrix(&scaled),
+            Err(LieError::InvalidRotationMatrix { .. })
+        ));
+
+        let shear = [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(matches!(
+            SO3::from_matrix(&shear),
+            Err(LieError::InvalidRotationMatrix { .. })
+        ));
+
+        assert!(matches!(
+            SO3::left_jacobian_inv(&[2.0 * PI, 0.0, 0.0]),
+            Err(LieError::JacobianSingularity { .. })
+        ));
+    });
+
+    assert!(
+        result.is_ok(),
+        "unexpected panic during adversarial SO3 torture"
+    );
+}
+
+#[test]
+fn adversarial_se3_zero_panic_and_clean_errors() {
+    let subnormal = f64::from_bits(1);
+    let bad_scalars = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+    let result = catch_unwind(|| {
+        for &s in &bad_scalars {
+            assert_eq!(
+                SE3::from_rot_trans(SO3::identity(), [s, 0.0, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SE3::exp(&[s, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SE3::exp(&[0.0, 0.0, 0.0, 0.0, s, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SE3::left_jacobian(&[0.0, 0.0, s, 0.0, 0.0, 0.0]),
+                Err(LieError::NonFiniteInput)
+            );
+            assert_eq!(
+                SE3::left_jacobian_inv(&[0.0, 0.0, 0.0, 0.0, 0.0, s]),
+                Err(LieError::NonFiniteInput)
+            );
+            let mut m = SE3::identity().to_matrix();
+            m[0][3] = s;
+            assert_eq!(SE3::from_matrix(&m), Err(LieError::NonFiniteInput));
+        }
+
+        assert_eq!(
+            SE3::exp(&[0.0, 0.0, 0.0, f64::MAX, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SE3::left_jacobian(&[f64::MAX, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SE3::left_jacobian_inv(&[f64::MAX, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+
+        let t_sub = SE3::exp(&[subnormal, 0.0, -subnormal, subnormal, 0.0, 0.0]).unwrap();
+        assert!(t_sub.log().unwrap().iter().all(|x| x.is_finite()));
+
+        let bad_bottom_rows = [
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1e-3, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 2.0],
+        ];
+        for row in bad_bottom_rows {
+            let mut m = SE3::identity().to_matrix();
+            m[3] = row;
+            assert_eq!(SE3::from_matrix(&m), Err(LieError::InvalidTransformMatrix));
+        }
+
+        let mut reflection = SE3::identity().to_matrix();
+        reflection[0][0] = -1.0;
+        assert!(matches!(
+            SE3::from_matrix(&reflection),
+            Err(LieError::InvalidRotationMatrix { .. })
+        ));
+
+        assert!(matches!(
+            SE3::left_jacobian_inv(&[1.0, 2.0, 3.0, 0.0, 0.0, 2.0 * PI]),
+            Err(LieError::JacobianSingularity { .. })
+        ));
+    });
+
+    assert!(
+        result.is_ok(),
+        "unexpected panic during adversarial SE3 torture"
+    );
+}

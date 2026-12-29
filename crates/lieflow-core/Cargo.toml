@@ -1,0 +1,20 @@
+[package]
+name = "lieflow-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["parallel", "diff"]
+parallel = ["dep:rayon"]
+diff = []
+linalg = ["dep:faer"]
+
+[dependencies]
+thiserror = { workspace = true }
+rayon = { workspace = true, optional = true }
+faer = { workspace = true, optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
