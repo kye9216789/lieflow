@@ -2,7 +2,7 @@ use crate::error::LieError;
 use crate::lie::mat::{
     mat3_add, mat3_mul, mat3_mul_vec, mat3_neg, mat3_scale, mat3_zero, mat4_all_finite,
     mat6_all_finite, mat6_from_blocks, mat6_identity, mat6_neg, vec3_add, vec3_all_finite,
-    vec3_neg, vec6_all_finite,
+    vec3_cross, vec3_neg, vec6_all_finite,
 };
 use crate::lie::so3::SO3;
 use crate::lie::taylor::{se3_q_coeffs, SMALL_ANGLE_THRESHOLD};
@@ -125,6 +125,65 @@ impl SE3 {
         let theta = SO3::vee(&rot_block);
         [
             mat[0][3], mat[1][3], mat[2][3], theta[0], theta[1], theta[2],
+        ]
+    }
+
+    #[inline]
+    pub fn lie_bracket(a: &[f64; 6], b: &[f64; 6]) -> [f64; 6] {
+        let rho_a = [a[0], a[1], a[2]];
+        let theta_a = [a[3], a[4], a[5]];
+        let rho_b = [b[0], b[1], b[2]];
+        let theta_b = [b[3], b[4], b[5]];
+        let ta_x_rb = vec3_cross(&theta_a, &rho_b);
+        let ra_x_tb = vec3_cross(&rho_a, &theta_b);
+        let ta_x_tb = vec3_cross(&theta_a, &theta_b);
+        [
+            ta_x_rb[0] + ra_x_tb[0],
+            ta_x_rb[1] + ra_x_tb[1],
+            ta_x_rb[2] + ra_x_tb[2],
+            ta_x_tb[0],
+            ta_x_tb[1],
+            ta_x_tb[2],
+        ]
+    }
+
+    #[inline]
+    pub(crate) fn adjoint_apply(&self, xi: &[f64; 6]) -> [f64; 6] {
+        let rho = [xi[0], xi[1], xi[2]];
+        let theta = [xi[3], xi[4], xi[5]];
+        let r_rho = self.rotation.act(&rho);
+        let r_theta = self.rotation.act(&theta);
+        let t_x_r_theta = vec3_cross(&self.translation, &r_theta);
+        [
+            r_rho[0] + t_x_r_theta[0],
+            r_rho[1] + t_x_r_theta[1],
+            r_rho[2] + t_x_r_theta[2],
+            r_theta[0],
+            r_theta[1],
+            r_theta[2],
+        ]
+    }
+
+    #[inline]
+    pub(crate) fn adjoint_inv_apply(&self, xi: &[f64; 6]) -> [f64; 6] {
+        let rho = [xi[0], xi[1], xi[2]];
+        let theta = [xi[3], xi[4], xi[5]];
+        let t_x_theta = vec3_cross(&self.translation, &theta);
+        let shifted = [
+            rho[0] - t_x_theta[0],
+            rho[1] - t_x_theta[1],
+            rho[2] - t_x_theta[2],
+        ];
+        let r_inv = self.rotation.inverse();
+        let out_rho = r_inv.act(&shifted);
+        let out_theta = r_inv.act(&theta);
+        [
+            out_rho[0],
+            out_rho[1],
+            out_rho[2],
+            out_theta[0],
+            out_theta[1],
+            out_theta[2],
         ]
     }
 

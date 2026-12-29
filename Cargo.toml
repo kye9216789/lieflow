@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/lieflow-core"]
+members = ["crates/rtgeomdl-basis", "crates/lieflow-core"]
 resolver = "2"
 
 [workspace.package]

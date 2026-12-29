@@ -12,6 +12,7 @@ diff = []
 linalg = ["dep:faer"]
 
 [dependencies]
+rtgeomdl-basis = { path = "../rtgeomdl-basis", default-features = false }
 thiserror = { workspace = true }
 rayon = { workspace = true, optional = true }
 faer = { workspace = true, optional = true }

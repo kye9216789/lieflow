@@ -2,7 +2,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
-use lieflow_core::{SE3, SO3};
+use lieflow_core::{SE3Jet, SE3Spline, SO3Jet, SO3Spline, Side, SE3, SO3};
 
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
@@ -136,5 +136,139 @@ fn phase1_so3_and_se3_zero_allocations() {
     assert_eq!(
         allocs, 0,
         "expected zero heap allocations, observed {allocs}"
+    );
+}
+
+#[test]
+fn phase2_spline_evaluation_zero_allocations() {
+    let params = [0.0, 0.13, 0.25, 0.41, 0.5, 0.67, 0.85, 1.0];
+
+    for degree in 1..=5 {
+        let count = degree + 5;
+        let r_poses: Vec<SO3> = (0..count)
+            .map(|i| {
+                let f = i as f64 * 0.2;
+                SO3::exp(&[0.3 * f.sin(), -0.4 * f.cos(), 0.25 * f]).unwrap()
+            })
+            .collect();
+        let t_poses: Vec<SE3> = r_poses
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let f = i as f64 * 0.3;
+                SE3::from_rot_trans(r, [f, -0.5 * f, 0.2 * f]).unwrap()
+            })
+            .collect();
+
+        let so3_sp = SO3Spline::uniform_clamped(degree, r_poses).unwrap();
+        let se3_sp = SE3Spline::uniform_clamped(degree, t_poses).unwrap();
+        let mut ws_r = so3_sp.workspace().unwrap();
+        let mut ws_t = se3_sp.workspace().unwrap();
+
+        let mut out_r_poses = [SO3::identity(); 8];
+        let mut out_r_jets = [SO3Jet {
+            pose: SO3::identity(),
+            vel: [0.0; 3],
+            acc: [0.0; 3],
+            jerk: [0.0; 3],
+        }; 8];
+        let mut out_t_poses = [SE3::identity(); 8];
+        let mut out_t_jets = [SE3Jet {
+            pose: SE3::identity(),
+            vel: [0.0; 6],
+            acc: [0.0; 6],
+            jerk: [0.0; 6],
+        }; 8];
+
+        let allocs = count_allocations(|| {
+            for &u in &params {
+                let _p_r = black_box(so3_sp.eval_with_workspace(u, &mut ws_r).unwrap());
+                let _p_t = black_box(se3_sp.eval_with_workspace(u, &mut ws_t).unwrap());
+                for order in 0..=3 {
+                    let _j_rr = black_box(
+                        so3_sp
+                            .eval_jet_with_workspace(u, order, Side::Right, &mut ws_r)
+                            .unwrap(),
+                    );
+                    let _j_rl = black_box(
+                        so3_sp
+                            .eval_jet_with_workspace(u, order, Side::Left, &mut ws_r)
+                            .unwrap(),
+                    );
+                    let _j_tr = black_box(
+                        se3_sp
+                            .eval_jet_with_workspace(u, order, Side::Right, &mut ws_t)
+                            .unwrap(),
+                    );
+                    let _j_tl = black_box(
+                        se3_sp
+                            .eval_jet_with_workspace(u, order, Side::Left, &mut ws_t)
+                            .unwrap(),
+                    );
+                    let _s_r = black_box((
+                        _j_rr.spatial_vel(),
+                        _j_rr.spatial_acc(),
+                        _j_rr.spatial_jerk(),
+                        _j_rr.time_derivatives(1.2, -0.3, 0.4),
+                    ));
+                    let _s_t = black_box((
+                        _j_tr.spatial_vel(),
+                        _j_tr.spatial_acc(),
+                        _j_tr.spatial_jerk(),
+                        _j_tr.time_derivatives(1.2, -0.3, 0.4),
+                    ));
+                }
+                let _e_r = black_box(so3_sp.eval(u).unwrap());
+                let _e_t = black_box(se3_sp.eval(u).unwrap());
+                let _ej_r = black_box(so3_sp.eval_jet(u, 3).unwrap());
+                let _ej_t = black_box(se3_sp.eval_jet(u, 3).unwrap());
+            }
+            so3_sp
+                .eval_jets_batch_with_workspace_into(&params, 3, &mut out_r_jets, &mut ws_r)
+                .unwrap();
+            se3_sp
+                .eval_jets_batch_with_workspace_into(&params, 3, &mut out_t_jets, &mut ws_t)
+                .unwrap();
+            so3_sp.eval_batch_into(&params, &mut out_r_poses).unwrap();
+            se3_sp.eval_batch_into(&params, &mut out_t_poses).unwrap();
+            so3_sp
+                .eval_jets_batch_into(&params, 3, &mut out_r_jets)
+                .unwrap();
+            se3_sp
+                .eval_jets_batch_into(&params, 3, &mut out_t_jets)
+                .unwrap();
+            black_box((&out_r_poses, &out_r_jets, &out_t_poses, &out_t_jets));
+        });
+
+        assert_eq!(
+            allocs, 0,
+            "degree {degree}: expected zero heap allocations, observed {allocs}"
+        );
+    }
+
+    let high_deg = 18;
+    let hi_poses: Vec<SE3> = (0..(high_deg + 3))
+        .map(|i| {
+            let f = i as f64 * 0.1;
+            SE3::exp(&[f, -0.2 * f, 0.1 * f, 0.1 * f.sin(), 0.1 * f.cos(), 0.05 * f]).unwrap()
+        })
+        .collect();
+    let hi_sp = SE3Spline::uniform_clamped(high_deg, hi_poses).unwrap();
+    let mut hi_ws = hi_sp.workspace().unwrap();
+    let mut hi_out = [SE3Jet {
+        pose: SE3::identity(),
+        vel: [0.0; 6],
+        acc: [0.0; 6],
+        jerk: [0.0; 6],
+    }; 8];
+    let hi_allocs = count_allocations(|| {
+        hi_sp
+            .eval_jets_batch_with_workspace_into(&params, 3, &mut hi_out, &mut hi_ws)
+            .unwrap();
+        black_box(&hi_out);
+    });
+    assert_eq!(
+        hi_allocs, 0,
+        "degree {high_deg} workspace path: expected zero heap allocations, observed {hi_allocs}"
     );
 }

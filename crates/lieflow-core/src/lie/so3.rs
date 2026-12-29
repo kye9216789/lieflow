@@ -208,6 +208,11 @@ impl SO3 {
         ]
     }
 
+    #[inline]
+    pub fn lie_bracket(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
+        vec3_cross(a, b)
+    }
+
     pub(crate) fn validated_norm_and_unit(omega: &[f64; 3]) -> Result<(f64, [f64; 3]), LieError> {
         if !vec3_all_finite(omega) {
             return Err(LieError::NonFiniteInput);

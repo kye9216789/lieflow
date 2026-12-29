@@ -9,10 +9,9 @@ CORE_SRC = ROOT / "crates" / "lieflow-core" / "src"
 LAYER_RANK: dict[str, int] = {
     "error": 0,
     "lie": 1,
+    "spline": 2,
     "linalg": 2,
-    "basis": 2,
-    "spline": 3,
-    "diff": 4,
+    "diff": 3,
 }
 
 CRATE_REF_RE = re.compile(r"\bcrate::([a-zA-Z_][a-zA-Z0-9_]*)")

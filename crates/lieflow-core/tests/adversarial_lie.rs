@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 use std::panic::catch_unwind;
 
-use lieflow_core::{LieError, SE3, SO3};
+use lieflow_core::{BasisError, LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, Side, SE3, SO3};
 
 #[test]
 fn adversarial_so3_zero_panic_and_clean_errors() {
@@ -230,5 +230,208 @@ fn adversarial_se3_zero_panic_and_clean_errors() {
     assert!(
         result.is_ok(),
         "unexpected panic during adversarial SE3 torture"
+    );
+}
+
+#[test]
+fn adversarial_spline_zero_panic_and_clean_errors() {
+    let result = catch_unwind(|| {
+        let r_poses = vec![
+            SO3::identity(),
+            SO3::exp(&[0.2, 0.0, 0.0]).unwrap(),
+            SO3::exp(&[0.0, 0.3, 0.0]).unwrap(),
+            SO3::exp(&[0.0, 0.0, 0.4]).unwrap(),
+        ];
+        let t_poses: Vec<SE3> = r_poses
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| SE3::from_rot_trans(r, [i as f64, 0.0, 0.0]).unwrap())
+            .collect();
+
+        assert_eq!(
+            SO3Spline::uniform_clamped(0, r_poses.clone()),
+            Err(LieError::InvalidDegree { degree: 0 })
+        );
+        assert_eq!(
+            SE3Spline::uniform_clamped(0, t_poses.clone()),
+            Err(LieError::InvalidDegree { degree: 0 })
+        );
+        assert_eq!(
+            SO3Spline::uniform_clamped(3, r_poses[..3].to_vec()),
+            Err(LieError::InsufficientControlPoses {
+                min_required: 4,
+                actual: 3
+            })
+        );
+        assert_eq!(
+            SE3Spline::uniform_clamped(3, t_poses[..3].to_vec()),
+            Err(LieError::InsufficientControlPoses {
+                min_required: 4,
+                actual: 3
+            })
+        );
+        assert_eq!(
+            SO3Spline::new(3, vec![0.0, 0.0, 1.0], r_poses.clone()),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::new(
+                3,
+                vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 1.0],
+                r_poses.clone()
+            ),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::new(
+                3,
+                vec![0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0, 1.0, 1.0],
+                r_poses.clone()
+            ),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::new(
+                3,
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                r_poses.clone()
+            ),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::uniform_open(3, r_poses.clone(), 0.0, 0.0),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::uniform_open(3, r_poses.clone(), -1.0, 0.0),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::uniform_open(3, r_poses.clone(), f64::NAN, 0.0),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SE3Spline::uniform_open(3, t_poses.clone(), 1.0, f64::INFINITY),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SE3Spline::uniform_open(3, t_poses.clone(), 1e308, 0.0),
+            Err(LieError::NonFiniteInput)
+        );
+
+        let sp_r = SO3Spline::uniform_clamped(3, r_poses.clone()).unwrap();
+        let sp_t = SE3Spline::uniform_clamped(3, t_poses.clone()).unwrap();
+        let other_r = SO3Spline::uniform_open(2, r_poses, 0.5, 0.0).unwrap();
+        let mut ws_r = sp_r.workspace().unwrap();
+        let mut ws_t = sp_t.workspace().unwrap();
+        let mut ws_other = other_r.workspace().unwrap();
+
+        for bad_u in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1e-9,
+            1.0 + 1e-9,
+        ] {
+            assert!(matches!(
+                sp_r.eval(bad_u),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+            assert!(matches!(
+                sp_r.eval_jet(bad_u, 3),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+            assert!(matches!(
+                sp_r.eval_with_workspace(bad_u, &mut ws_r),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+            assert!(matches!(
+                sp_t.eval(bad_u),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+            assert!(matches!(
+                sp_t.eval_jet_with_workspace(bad_u, 3, Side::Left, &mut ws_t),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+            let mut out_r = [SO3::identity(); 1];
+            assert!(matches!(
+                sp_r.eval_batch_into(&[bad_u], &mut out_r),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+            let mut out_t = [SE3::identity(); 1];
+            assert!(matches!(
+                sp_t.eval_batch_into(&[bad_u], &mut out_t),
+                Err(LieError::ParameterOutOfRange { .. })
+            ));
+        }
+
+        assert!(matches!(
+            sp_r.eval_jet(0.5, 4),
+            Err(LieError::Basis(BasisError::InvalidDerivativeOrder { .. }))
+        ));
+        assert!(matches!(
+            sp_t.eval_jet_with_workspace(0.5, 4, Side::Right, &mut ws_t),
+            Err(LieError::Basis(BasisError::InvalidDerivativeOrder { .. }))
+        ));
+
+        assert_eq!(
+            sp_r.eval_jet_with_workspace(0.5, 2, Side::Right, &mut ws_other),
+            Err(LieError::InvalidKnotVector)
+        );
+
+        let mut tiny_r = [SO3::identity(); 1];
+        assert_eq!(
+            sp_r.eval_batch_into(&[0.2, 0.5], &mut tiny_r),
+            Err(LieError::OutputBufferTooSmall {
+                required: 2,
+                actual: 1
+            })
+        );
+        let mut tiny_jr = [SO3Jet {
+            pose: SO3::identity(),
+            vel: [0.0; 3],
+            acc: [0.0; 3],
+            jerk: [0.0; 3],
+        }; 1];
+        assert_eq!(
+            sp_r.eval_jets_batch_into(&[0.2, 0.5], 2, &mut tiny_jr),
+            Err(LieError::OutputBufferTooSmall {
+                required: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(
+            sp_r.eval_jets_batch_with_workspace_into(&[0.2, 0.5], 2, &mut tiny_jr, &mut ws_r),
+            Err(LieError::OutputBufferTooSmall {
+                required: 2,
+                actual: 1
+            })
+        );
+
+        let mut tiny_jt = [SE3Jet {
+            pose: SE3::identity(),
+            vel: [0.0; 6],
+            acc: [0.0; 6],
+            jerk: [0.0; 6],
+        }; 1];
+        assert_eq!(
+            sp_t.eval_jets_batch_into(&[0.2, 0.5], 2, &mut tiny_jt),
+            Err(LieError::OutputBufferTooSmall {
+                required: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(
+            sp_t.eval_jets_batch_with_workspace_into(&[0.2, 0.5], 2, &mut tiny_jt, &mut ws_t),
+            Err(LieError::OutputBufferTooSmall {
+                required: 2,
+                actual: 1
+            })
+        );
+    });
+
+    assert!(
+        result.is_ok(),
+        "unexpected panic during adversarial spline torture"
     );
 }

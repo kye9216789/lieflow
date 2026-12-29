@@ -1,12 +1,17 @@
 use std::fs;
 use std::path::Path;
 
-use lieflow_core::{LieError, SE3, SO3};
+use lieflow_core::{
+    BasisError, LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, Side, SplineWorkspace, SE3, SO3,
+};
 
 type Mat3 = [[f64; 3]; 3];
 type Mat4 = [[f64; 4]; 4];
 type Mat6 = [[f64; 6]; 6];
 type Mat3x6 = [[f64; 6]; 3];
+type Vec3Triple = ([f64; 3], [f64; 3], [f64; 3]);
+type Vec6Triple = ([f64; 6], [f64; 6], [f64; 6]);
+type LieResult = Result<(), LieError>;
 
 #[test]
 fn public_api_exports_match_snapshot() {
@@ -74,6 +79,7 @@ fn public_method_signatures_are_stable() {
     let _: fn(&[f64; 3]) -> Result<Mat3, LieError> = SO3::jacobian_lplus_rhs;
     let _: fn(&SO3, &SO3) -> Result<Mat3, LieError> = SO3::jacobian_lminus_lhs;
     let _: fn(&SO3, &SO3) -> Result<Mat3, LieError> = SO3::jacobian_lminus_rhs;
+    let _: fn(&[f64; 3], &[f64; 3]) -> [f64; 3] = SO3::lie_bracket;
 
     let _: fn() -> SE3 = SE3::identity;
     let _: fn(SO3, [f64; 3]) -> Result<SE3, LieError> = SE3::from_rot_trans;
@@ -110,4 +116,69 @@ fn public_method_signatures_are_stable() {
     let _: fn(&[f64; 6]) -> Result<Mat6, LieError> = SE3::jacobian_lplus_rhs;
     let _: fn(&SE3, &SE3) -> Result<Mat6, LieError> = SE3::jacobian_lminus_lhs;
     let _: fn(&SE3, &SE3) -> Result<Mat6, LieError> = SE3::jacobian_lminus_rhs;
+    let _: fn(&[f64; 6], &[f64; 6]) -> [f64; 6] = SE3::lie_bracket;
+
+    let _: fn(BasisError) -> LieError = LieError::from;
+
+    fn assert_workspace_signatures<'a>(_marker: &'a [f64]) {
+        let _: fn(&'a [f64], usize) -> Result<SplineWorkspace<'a>, LieError> =
+            SplineWorkspace::<'a>::new;
+        let _: fn(&SplineWorkspace<'a>) -> usize = SplineWorkspace::<'a>::degree;
+        let _: fn(&SplineWorkspace<'a>) -> &'a [f64] = SplineWorkspace::<'a>::knots;
+    }
+    assert_workspace_signatures(&[]);
+
+    let _: fn(&SO3Jet) -> [f64; 3] = SO3Jet::spatial_vel;
+    let _: fn(&SO3Jet) -> [f64; 3] = SO3Jet::spatial_acc;
+    let _: fn(&SO3Jet) -> [f64; 3] = SO3Jet::spatial_jerk;
+    let _: fn(&SO3Jet, f64, f64, f64) -> Vec3Triple = SO3Jet::time_derivatives;
+
+    let _: fn(usize, Vec<f64>, Vec<SO3>) -> Result<SO3Spline, LieError> = SO3Spline::new;
+    let _: fn(usize, Vec<SO3>) -> Result<SO3Spline, LieError> = SO3Spline::uniform_clamped;
+    let _: fn(usize, Vec<SO3>, f64, f64) -> Result<SO3Spline, LieError> = SO3Spline::uniform_open;
+    let _: fn(&SO3Spline) -> usize = SO3Spline::degree;
+    let _: fn(&SO3Spline) -> &[f64] = SO3Spline::knots;
+    let _: fn(&SO3Spline) -> &[SO3] = SO3Spline::control_poses;
+    let _: fn(&SO3Spline) -> &[[f64; 3]] = SO3Spline::relative_twists;
+    let _: fn(&SO3Spline) -> (f64, f64) = SO3Spline::domain;
+    let _: fn(&SO3Spline) -> usize = SO3Spline::num_control_poses;
+    let _: fn(&SO3Spline) -> Result<SplineWorkspace<'_>, LieError> = SO3Spline::workspace;
+    let _: fn(&SO3Spline, f64) -> Result<SO3, LieError> = SO3Spline::eval;
+    let _: fn(&SO3Spline, f64, &mut SplineWorkspace<'_>) -> Result<SO3, LieError> =
+        SO3Spline::eval_with_workspace;
+    let _: fn(&SO3Spline, f64, usize) -> Result<SO3Jet, LieError> = SO3Spline::eval_jet;
+    let _: fn(&SO3Spline, f64, usize, Side, &mut SplineWorkspace<'_>) -> Result<SO3Jet, LieError> =
+        SO3Spline::eval_jet_with_workspace;
+    let _: fn(&SO3Spline, &[f64], &mut [SO3]) -> LieResult = SO3Spline::eval_batch_into;
+    let _: fn(&SO3Spline, &[f64], usize, &mut [SO3Jet]) -> LieResult =
+        SO3Spline::eval_jets_batch_into;
+    let _: fn(&SO3Spline, &[f64], usize, &mut [SO3Jet], &mut SplineWorkspace<'_>) -> LieResult =
+        SO3Spline::eval_jets_batch_with_workspace_into;
+
+    let _: fn(&SE3Jet) -> [f64; 6] = SE3Jet::spatial_vel;
+    let _: fn(&SE3Jet) -> [f64; 6] = SE3Jet::spatial_acc;
+    let _: fn(&SE3Jet) -> [f64; 6] = SE3Jet::spatial_jerk;
+    let _: fn(&SE3Jet, f64, f64, f64) -> Vec6Triple = SE3Jet::time_derivatives;
+
+    let _: fn(usize, Vec<f64>, Vec<SE3>) -> Result<SE3Spline, LieError> = SE3Spline::new;
+    let _: fn(usize, Vec<SE3>) -> Result<SE3Spline, LieError> = SE3Spline::uniform_clamped;
+    let _: fn(usize, Vec<SE3>, f64, f64) -> Result<SE3Spline, LieError> = SE3Spline::uniform_open;
+    let _: fn(&SE3Spline) -> usize = SE3Spline::degree;
+    let _: fn(&SE3Spline) -> &[f64] = SE3Spline::knots;
+    let _: fn(&SE3Spline) -> &[SE3] = SE3Spline::control_poses;
+    let _: fn(&SE3Spline) -> &[[f64; 6]] = SE3Spline::relative_twists;
+    let _: fn(&SE3Spline) -> (f64, f64) = SE3Spline::domain;
+    let _: fn(&SE3Spline) -> usize = SE3Spline::num_control_poses;
+    let _: fn(&SE3Spline) -> Result<SplineWorkspace<'_>, LieError> = SE3Spline::workspace;
+    let _: fn(&SE3Spline, f64) -> Result<SE3, LieError> = SE3Spline::eval;
+    let _: fn(&SE3Spline, f64, &mut SplineWorkspace<'_>) -> Result<SE3, LieError> =
+        SE3Spline::eval_with_workspace;
+    let _: fn(&SE3Spline, f64, usize) -> Result<SE3Jet, LieError> = SE3Spline::eval_jet;
+    let _: fn(&SE3Spline, f64, usize, Side, &mut SplineWorkspace<'_>) -> Result<SE3Jet, LieError> =
+        SE3Spline::eval_jet_with_workspace;
+    let _: fn(&SE3Spline, &[f64], &mut [SE3]) -> LieResult = SE3Spline::eval_batch_into;
+    let _: fn(&SE3Spline, &[f64], usize, &mut [SE3Jet]) -> LieResult =
+        SE3Spline::eval_jets_batch_into;
+    let _: fn(&SE3Spline, &[f64], usize, &mut [SE3Jet], &mut SplineWorkspace<'_>) -> LieResult =
+        SE3Spline::eval_jets_batch_with_workspace_into;
 }
