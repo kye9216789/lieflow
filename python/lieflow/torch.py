@@ -319,7 +319,7 @@ def chronopath_se3_jets(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     params_t = params if isinstance(params, torch.Tensor) else torch.as_tensor(params)
     lead_shape = tuple(params_t.shape)
-    flat_params = params_t.reshape(-1)
+    flat_params = params_t.resolve_neg().reshape(-1)
     rot, trans, xi_s, xi_ss, _ = eval_se3_jets(
         degree,
         knots,

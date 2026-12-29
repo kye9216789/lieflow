@@ -222,6 +222,85 @@ def test_jax_vjp_and_chronopath_se3_jets():
     np.testing.assert_allclose(np.asarray(g_params, dtype=np.float64), fd_params, atol=atol, rtol=rtol)
 
 
+def test_jax_chronopath_se3_jets_scalar_and_2d_shapes():
+    x64 = bool(jax.config.jax_enable_x64)
+    expected_dtype = jnp.float64 if x64 else jnp.float32
+    atol = 1e-7 if x64 else 1e-4
+    rtol = 1e-6 if x64 else 1e-4
+
+    rng = np.random.default_rng(7101)
+    degree = 3
+    num_ctrl = 7
+    knots_np = lieflow.uniform_clamped_knots(degree, num_ctrl)
+    base_np = lieflow.se3_exp(rng.uniform(-0.5, 0.5, size=(num_ctrl, 6)))
+    delta_np = rng.uniform(-0.25, 0.25, size=(num_ctrl, 6))
+
+    knots_j = jnp.asarray(knots_np, dtype=expected_dtype)
+    base_j = jnp.asarray(base_np, dtype=expected_dtype)
+    delta_j = jnp.asarray(delta_np, dtype=expected_dtype)
+
+    u_scalar_np = np.array([0.43], dtype=np.float64)
+    u_scalar_j = jnp.asarray(0.43, dtype=expected_dtype)
+    sc_weights_np = [
+        rng.uniform(-1.0, 1.0, size=(1, 3, 3)),
+        rng.uniform(-1.0, 1.0, size=(1, 3)),
+        rng.uniform(-1.0, 1.0, size=(1, 6)),
+        rng.uniform(-1.0, 1.0, size=(1, 6)),
+    ]
+    sc_weights_j = [jnp.asarray(w[0], dtype=expected_dtype) for w in sc_weights_np]
+
+    def loss_scalar(d, u):
+        outs = chronopath_se3_jets(degree, knots_j, base_j, d, u)
+        return sum(jnp.sum(o * w) for o, w in zip(outs, sc_weights_j)), outs
+
+    (_, outs_sc), (gd_sc, gu_sc) = jax.jit(
+        jax.value_and_grad(loss_scalar, argnums=(0, 1), has_aux=True)
+    )(delta_j, u_scalar_j)
+    for arr, shape in zip(outs_sc, [(3, 3), (3,), (6,), (6,)]):
+        assert arr.shape == shape and arr.dtype == expected_dtype
+    assert gu_sc.shape == () and gu_sc.dtype == expected_dtype
+    fd_d_sc, fd_u_sc = _central_fd_grad_se3(
+        degree, knots_np, base_np, delta_np, u_scalar_np, sc_weights_np + [np.zeros((1, 6))]
+    )
+    np.testing.assert_allclose(np.asarray(gd_sc, dtype=np.float64), fd_d_sc, atol=atol, rtol=rtol)
+    np.testing.assert_allclose(float(gu_sc), float(fd_u_sc[0]), atol=atol, rtol=rtol)
+
+    u_2d_np = np.array([[0.12, 0.28, 0.44], [0.59, 0.73, 0.88]], dtype=np.float64)
+    u_2d_j = jnp.asarray(u_2d_np, dtype=expected_dtype)
+    w_2d_flat_np = [
+        rng.uniform(-1.0, 1.0, size=(6, 3, 3)),
+        rng.uniform(-1.0, 1.0, size=(6, 3)),
+        rng.uniform(-1.0, 1.0, size=(6, 6)),
+        rng.uniform(-1.0, 1.0, size=(6, 6)),
+    ]
+    w_2d_j = [
+        jnp.asarray(w.reshape((2, 3) + w.shape[1:]), dtype=expected_dtype) for w in w_2d_flat_np
+    ]
+
+    def loss_2d(d, u):
+        outs = chronopath_se3_jets(degree, knots_j, base_j, d, u)
+        return sum(jnp.sum(o * w) for o, w in zip(outs, w_2d_j)), outs
+
+    (_, outs_2d), (gd_2d, gu_2d) = jax.jit(
+        jax.value_and_grad(loss_2d, argnums=(0, 1), has_aux=True)
+    )(delta_j, u_2d_j)
+    for arr, shape in zip(outs_2d, [(2, 3, 3, 3), (2, 3, 3), (2, 3, 6), (2, 3, 6)]):
+        assert arr.shape == shape and arr.dtype == expected_dtype
+    assert gu_2d.shape == (2, 3) and gu_2d.dtype == expected_dtype
+    fd_d_2d, fd_u_2d = _central_fd_grad_se3(
+        degree,
+        knots_np,
+        base_np,
+        delta_np,
+        u_2d_np.reshape(-1),
+        w_2d_flat_np + [np.zeros((6, 6))],
+    )
+    np.testing.assert_allclose(np.asarray(gd_2d, dtype=np.float64), fd_d_2d, atol=atol, rtol=rtol)
+    np.testing.assert_allclose(
+        np.asarray(gu_2d, dtype=np.float64), fd_u_2d.reshape((2, 3)), atol=atol, rtol=rtol
+    )
+
+
 def test_jax_integer_inputs_promote_to_real_float():
     x64 = bool(jax.config.jax_enable_x64)
     expected_dtype = jnp.float64 if x64 else jnp.float32

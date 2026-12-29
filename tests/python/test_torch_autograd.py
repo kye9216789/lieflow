@@ -295,3 +295,66 @@ def test_torch_partial_output_unmaterialized_grads():
         atol=1e-6,
         rtol=1e-5,
     )
+
+
+def test_torch_chronopath_se3_jets_neg_view_jvp_and_nd_shapes():
+    rng = np.random.default_rng(4201)
+    degree = 3
+    num_ctrl = 7
+    knots = torch.tensor(lieflow.uniform_clamped_knots(degree, num_ctrl), dtype=torch.float64)
+    base_se3 = torch.tensor(
+        lieflow.se3_exp(rng.uniform(-0.5, 0.5, size=(num_ctrl, 6))), dtype=torch.float64
+    )
+    delta_se3 = torch.tensor(rng.uniform(-0.25, 0.25, size=(num_ctrl, 6)), dtype=torch.float64)
+    d_delta = torch.tensor(rng.uniform(-0.3, 0.3, size=(num_ctrl, 6)), dtype=torch.float64)
+
+    neg_params = torch.tensor([-0.35j, -0.25j], dtype=torch.complex128).conj().imag
+    assert neg_params.is_neg()
+    d_neg_params = torch.tensor([0.19, -0.13], dtype=torch.float64)
+
+    def fn(d, u):
+        return chronopath_se3_jets(degree, knots, base_se3, d, u)
+
+    out_neg, jvp_neg = torch.func.jvp(fn, (delta_se3, neg_params), (d_delta, d_neg_params))
+    plain_params = neg_params.clone().resolve_neg()
+    out_plain, jvp_plain = torch.func.jvp(fn, (delta_se3, plain_params), (d_delta, d_neg_params))
+    for actual, expected in zip(out_neg, out_plain):
+        torch.testing.assert_close(actual, expected, atol=1e-14, rtol=1e-14)
+    for actual, expected in zip(jvp_neg, jvp_plain):
+        torch.testing.assert_close(actual, expected, atol=1e-14, rtol=1e-14)
+
+    u_scalar_np = 0.43
+    ref_sc = chronopath_se3_jets(
+        degree,
+        knots,
+        base_se3,
+        delta_se3,
+        torch.tensor([u_scalar_np], dtype=torch.float64),
+    )
+    d_sc = delta_se3.clone().requires_grad_(True)
+    u_sc = torch.tensor(u_scalar_np, dtype=torch.float64, requires_grad=True)
+    out_sc = chronopath_se3_jets(degree, knots, base_se3, d_sc, u_sc)
+    for actual, expected, shape in zip(out_sc, ref_sc, [(3, 3), (3,), (6,), (6,)]):
+        assert actual.shape == shape
+        assert actual.is_contiguous()
+        torch.testing.assert_close(actual, expected[0], atol=1e-14, rtol=1e-14)
+    assert torch.autograd.gradcheck(fn, (d_sc, u_sc), eps=1e-6, atol=1e-6, rtol=1e-5)
+
+    u_2d_np = np.array([[0.12, 0.28, 0.44], [0.59, 0.73, 0.88]], dtype=np.float64)
+    ref_2d = chronopath_se3_jets(
+        degree,
+        knots,
+        base_se3,
+        delta_se3,
+        torch.tensor(u_2d_np.reshape(-1), dtype=torch.float64),
+    )
+    d_2d = delta_se3.clone().requires_grad_(True)
+    u_2d = torch.tensor(u_2d_np, dtype=torch.float64, requires_grad=True)
+    out_2d = chronopath_se3_jets(degree, knots, base_se3, d_2d, u_2d)
+    for actual, expected, shape in zip(
+        out_2d, ref_2d, [(2, 3, 3, 3), (2, 3, 3), (2, 3, 6), (2, 3, 6)]
+    ):
+        assert actual.shape == shape
+        assert actual.is_contiguous()
+        torch.testing.assert_close(actual, expected.reshape(shape), atol=1e-14, rtol=1e-14)
+    assert torch.autograd.gradcheck(fn, (d_2d, u_2d), eps=1e-6, atol=1e-6, rtol=1e-5)
