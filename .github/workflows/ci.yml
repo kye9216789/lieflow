@@ -111,6 +111,7 @@ jobs:
           PY
           }
           run_suite /tmp/pytest-numpy.xml env PYTHONSAFEPATH=1 pytest tests/python/test_core_numpy.py
+          run_suite /tmp/pytest-fit-lsq.xml env PYTHONSAFEPATH=1 pytest tests/python/test_fit_lsq.py
           run_suite /tmp/pytest-torch.xml env PYTHONSAFEPATH=1 pytest tests/python/test_torch_autograd.py
           run_suite /tmp/pytest-jax64.xml env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=1 pytest tests/python/test_jax_autograd.py
           run_suite /tmp/pytest-jax32.xml env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64=0 pytest tests/python/test_jax_autograd.py
