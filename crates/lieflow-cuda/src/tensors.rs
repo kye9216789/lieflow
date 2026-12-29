@@ -1,0 +1,144 @@
+use pyo3::{
+    exceptions::{PyRuntimeError, PyValueError},
+    prelude::*,
+};
+
+fn driver_error(err: super::CudaError) -> PyErr {
+    PyRuntimeError::new_err(format!("CUDA: {err:?}"))
+}
+
+#[pyfunction]
+pub fn _cuda_prewarm(device: i32, nvrtc: &str) -> PyResult<()> {
+    unsafe { super::launch(device, 0, [0; 10], [0; 11], nvrtc) }.map_err(driver_error)
+}
+
+#[pyfunction]
+pub fn _cuda_launch_forward_tensors(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 9],
+    buffers: [Bound<'_, PyAny>; 8],
+    nvrtc: &str,
+) -> PyResult<()> {
+    launch_tensors(py, device, config, &buffers, false, nvrtc)
+}
+
+#[pyfunction]
+pub fn _cuda_launch_backward_tensors(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 9],
+    buffers: [Bound<'_, PyAny>; 11],
+    nvrtc: &str,
+) -> PyResult<()> {
+    launch_tensors(py, device, config, &buffers, true, nvrtc)
+}
+
+fn launch_tensors(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 9],
+    buffers: &[Bound<'_, PyAny>],
+    back: bool,
+    nvrtc: &str,
+) -> PyResult<()> {
+    let [batch, n, m, p, order, d, kbatch, basebatch, fp64] = config;
+    if device < 0
+        || batch <= 0
+        || !(1..=8).contains(&p)
+        || n <= p
+        || m < 0
+        || !(0..=3).contains(&order)
+        || !matches!(d, 3 | 6)
+        || ![kbatch, basebatch, fp64]
+            .iter()
+            .all(|&v| matches!(v, 0 | 1))
+        || batch > i32::MAX / 64 / n
+        || (m > 0 && batch > i32::MAX / 64 / m)
+    {
+        return Err(PyValueError::new_err("Invalid CUDA dimensions or flags"));
+    }
+    let controls = batch * n;
+    let samples = batch * m;
+    let sizes = [
+        (n + p + 1) * if kbatch == 1 { batch } else { 1 },
+        (d + 1) * if basebatch == 1 { controls } else { n },
+        controls * d,
+        samples,
+        controls * 7,
+        batch * (n - 1) * 6,
+        samples * 34,
+        controls * d,
+        controls * d,
+        samples,
+        1,
+    ];
+    let torch = py.import("torch")?;
+    let tensor = torch.getattr("Tensor")?;
+    let parameter = torch.getattr("nn")?.getattr("Parameter")?;
+    let dtype = torch.getattr(if fp64 == 1 { "float64" } else { "float32" })?;
+    let status_dtype = torch.getattr("int32")?;
+    let stream = torch
+        .getattr("cuda")?
+        .call_method1("current_stream", (device,))?
+        .getattr("cuda_stream")?
+        .extract::<usize>()?;
+    let mut pointers = [0usize; 11];
+    let mut ranges = [(0usize, 0usize); 11];
+    for (index, t) in buffers.iter().enumerate() {
+        let slot = if index + 1 == buffers.len() {
+            10
+        } else {
+            index
+        };
+        let expected = if slot == 10 { &status_dtype } else { &dtype };
+        let align = if slot == 10 || fp64 == 0 { 4 } else { 8 };
+        let count = sizes[slot] as usize;
+        if !(t.get_type().is(&tensor) || t.get_type().is(&parameter))
+            || !t.getattr("is_cuda")?.is_truthy()?
+            || tensor.call_method1("get_device", (t,))?.extract::<i32>()? != device
+            || !t.getattr("dtype")?.is(expected)
+            || !tensor.call_method1("is_contiguous", (t,))?.is_truthy()?
+            || tensor.call_method1("is_neg", (t,))?.is_truthy()?
+            || tensor.call_method1("numel", (t,))?.extract::<usize>()? != count
+        {
+            return Err(PyValueError::new_err(format!("Invalid CUDA tensor in slot {slot}: expected contiguous {count} elements on cuda:{device} with dtype {expected}")));
+        }
+        let capacity = tensor
+            .call_method1("untyped_storage", (t,))?
+            .call_method0("nbytes")?
+            .extract::<usize>()?
+            / align;
+        let offset = tensor
+            .call_method1("storage_offset", (t,))?
+            .extract::<usize>()?;
+        if count > capacity.saturating_sub(offset) {
+            return Err(PyValueError::new_err(format!(
+                "Undersized CUDA storage in slot {slot}"
+            )));
+        }
+        let ptr = tensor.call_method1("data_ptr", (t,))?.extract::<usize>()?;
+        if count > 0 && (ptr == 0 || ptr % align != 0) {
+            return Err(PyValueError::new_err(format!(
+                "Invalid CUDA storage in slot {slot}"
+            )));
+        }
+        let end = ptr
+            .checked_add(count * align)
+            .ok_or_else(|| PyValueError::new_err("CUDA address overflow"))?;
+        for (j, &(lo, hi)) in ranges[..slot].iter().enumerate() {
+            let writable = |i| i >= 4 && !(back && i == 6);
+            if count > 0 && lo < hi && (writable(slot) || writable(j)) && ptr < hi && lo < end {
+                return Err(PyValueError::new_err(
+                    "CUDA output or scratch storage overlaps another tensor",
+                ));
+            }
+        }
+        pointers[slot] = ptr;
+        ranges[slot] = (ptr, end);
+    }
+    let mut cfg = [0; 10];
+    cfg[..9].copy_from_slice(&config);
+    cfg[9] = i32::from(back);
+    unsafe { super::launch(device, stream, cfg, pointers, nvrtc) }.map_err(driver_error)
+}

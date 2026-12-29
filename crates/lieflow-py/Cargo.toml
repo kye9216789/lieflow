@@ -16,3 +16,7 @@ lieflow-core = { path = "../lieflow-core", features = ["parallel", "diff", "lina
 rtgeomdl-basis = { workspace = true }
 pyo3 = { workspace = true }
 numpy = { workspace = true }
+lieflow-cuda = { path = "../lieflow-cuda", optional = true }
+
+[features]
+cuda = ["dep:lieflow-cuda", "lieflow-cuda/pyo3"]

@@ -1356,6 +1356,15 @@ fn se3_jet_jacobian_csr<'py>(
 
 #[pymodule]
 fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(feature = "cuda")]
+    {
+        use lieflow_cuda::tensors::{
+            _cuda_launch_backward_tensors, _cuda_launch_forward_tensors, _cuda_prewarm,
+        };
+        m.add_function(wrap_pyfunction!(_cuda_prewarm, m)?)?;
+        m.add_function(wrap_pyfunction!(_cuda_launch_forward_tensors, m)?)?;
+        m.add_function(wrap_pyfunction!(_cuda_launch_backward_tensors, m)?)?;
+    }
     register_exceptions(py, m)?;
     m.add_function(wrap_pyfunction!(so3_exp, m)?)?;
     m.add_function(wrap_pyfunction!(so3_log, m)?)?;

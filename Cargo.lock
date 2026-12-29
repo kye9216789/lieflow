@@ -569,10 +569,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lieflow-cuda"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
 name = "lieflow-py"
 version = "0.1.0"
 dependencies = [
  "lieflow-core",
+ "lieflow-cuda",
  "numpy",
  "pyo3",
  "rtgeomdl-basis",
