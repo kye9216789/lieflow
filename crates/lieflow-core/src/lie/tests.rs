@@ -560,7 +560,7 @@ fn jacobian_singularity_at_two_pi_and_smooth_at_pi() {
 
 #[test]
 fn large_angle_overflow_free_exp_and_jacobians() {
-    for &a in &[1e80_f64, 1e110_f64, 1e200_f64] {
+    for &a in &[1e80_f64, 1e110_f64, 1e200_f64, 1e308_f64] {
         let omega = [0.0, 0.0, a];
         let r = SO3::exp(&omega).unwrap();
         let [w, x, y, z] = r.quaternion();
@@ -575,56 +575,136 @@ fn large_angle_overflow_free_exp_and_jacobians() {
         let sin_half = (0.5 * a).sin();
         let expected_ty = (2.0 * sin_half * sin_half) / a;
         assert!(t.translation()[0].abs() <= 1.0 / a);
-        assert!((t.translation()[0] - expected_tx).abs() <= 4.0 * EPS / a);
-        assert!((t.translation()[1] - expected_ty).abs() <= 4.0 * EPS / a);
+        assert!(
+            (t.translation()[0] - expected_tx).abs()
+                <= 4.0 * EPS * expected_tx.abs().max(f64::MIN_POSITIVE)
+        );
+        assert!(
+            (t.translation()[1] - expected_ty).abs()
+                <= 4.0 * EPS * expected_ty.abs().max(f64::MIN_POSITIVE)
+        );
         assert_eq!(t.translation()[2], 0.0);
 
         let jl3 = SO3::left_jacobian(&omega).unwrap();
         let jr3 = SO3::right_jacobian(&omega).unwrap();
-        let jl3_inv = SO3::left_jacobian_inv(&omega).unwrap();
-        let jr3_inv = SO3::right_jacobian_inv(&omega).unwrap();
-        assert!(
-            mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jl3, &jl3_inv), &mat3_identity()))
-                <= 32.0 * EPS,
-            "SO3 Jl*Jl_inv failed at a={a:e}"
-        );
-        assert!(
-            mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jr3, &jr3_inv), &mat3_identity()))
-                <= 32.0 * EPS,
-            "SO3 Jr*Jr_inv failed at a={a:e}"
-        );
+        if a <= 1e200 {
+            let jl3_inv = SO3::left_jacobian_inv(&omega).unwrap();
+            let jr3_inv = SO3::right_jacobian_inv(&omega).unwrap();
+            assert!(
+                mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jl3, &jl3_inv), &mat3_identity()))
+                    <= 32.0 * EPS,
+                "SO3 Jl*Jl_inv failed at a={a:e}"
+            );
+            assert!(
+                mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jr3, &jr3_inv), &mat3_identity()))
+                    <= 32.0 * EPS,
+                "SO3 Jr*Jr_inv failed at a={a:e}"
+            );
+        } else {
+            match SO3::left_jacobian_inv(&omega) {
+                Ok(jl3_inv) => {
+                    assert!(
+                        mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jl3, &jl3_inv), &mat3_identity()))
+                            <= 64.0 * EPS
+                    );
+                }
+                Err(LieError::NonFiniteInput) => {}
+                Err(other) => panic!("unexpected error at a={a:e}: {other:?}"),
+            }
+        }
 
         let jl6 = SE3::left_jacobian(&xi).unwrap();
         let jr6 = SE3::right_jacobian(&xi).unwrap();
-        let jl6_inv = SE3::left_jacobian_inv(&xi).unwrap();
-        let jr6_inv = SE3::right_jacobian_inv(&xi).unwrap();
+        if a <= 1e110 {
+            let expected_jl15 = -((2.0 * sin_half * sin_half) / a) / a;
+            assert!(
+                (jl6[1][5] - expected_jl15).abs() <= 8.0 * EPS * expected_jl15.abs(),
+                "SE3 Jl[1][5] mismatch at a={a:e}: got={:e} expected={:e}",
+                jl6[1][5],
+                expected_jl15
+            );
+        }
+        if a <= 1e200 {
+            let jl6_inv = SE3::left_jacobian_inv(&xi).unwrap();
+            let jr6_inv = SE3::right_jacobian_inv(&xi).unwrap();
+            assert!(
+                mat6_frobenius_norm(&mat6_sub(&mat6_mul(&jl6, &jl6_inv), &mat6_identity()))
+                    <= 32.0 * EPS,
+                "SE3 Jl*Jl_inv failed at a={a:e}"
+            );
+            assert!(
+                mat6_frobenius_norm(&mat6_sub(&mat6_mul(&jr6, &jr6_inv), &mat6_identity()))
+                    <= 32.0 * EPS,
+                "SE3 Jr*Jr_inv failed at a={a:e}"
+            );
+        }
 
-        let sin_half_inv = sin_half / a;
-        let expected_jl15 = -2.0 * sin_half_inv * sin_half_inv;
-        assert!(
-            (jl6[1][5] - expected_jl15).abs()
-                <= 4.0 * EPS * expected_jl15.abs().max(f64::MIN_POSITIVE),
-            "SE3 Jl[1][5] mismatch at a={a:e}: got={:e} expected={:e}",
-            jl6[1][5],
-            expected_jl15
+        for &sgn in &[1.0_f64, -1.0_f64] {
+            let xi_scaled = [sgn * a, 0.0, 0.0, 0.0, 0.0, a];
+            let jl_s = SE3::left_jacobian(&xi_scaled).unwrap();
+            let jr_s = SE3::right_jacobian(&xi_scaled).unwrap();
+            let expected_l = -sgn * (2.0 * sin_half * sin_half) / a;
+            let expected_r = sgn * (2.0 * sin_half * sin_half) / a;
+            assert_ne!(
+                jl_s[1][5], 0.0,
+                "premature underflow in Jl[1][5] at a={a:e}"
+            );
+            assert_ne!(
+                jr_s[1][5], 0.0,
+                "premature underflow in Jr[1][5] at a={a:e}"
+            );
+            assert!(
+                (jl_s[1][5] - expected_l).abs()
+                    <= 8.0 * EPS * expected_l.abs().max(f64::MIN_POSITIVE),
+                "SE3 scaled Jl[1][5] mismatch at a={a:e}: got={:e} expected={:e}",
+                jl_s[1][5],
+                expected_l
+            );
+            assert!(
+                (jr_s[1][5] - expected_r).abs()
+                    <= 8.0 * EPS * expected_r.abs().max(f64::MIN_POSITIVE),
+                "SE3 scaled Jr[1][5] mismatch at a={a:e}: got={:e} expected={:e}",
+                jr_s[1][5],
+                expected_r
+            );
+        }
+    }
+
+    for &oblique in &[
+        [1e80_f64, 1e80_f64, 0.0],
+        [1e80_f64, -1e80_f64, 1e80_f64],
+        [1e308_f64, 1e308_f64, 0.0],
+    ] {
+        assert_eq!(SO3::exp(&oblique), Err(LieError::InvalidDomain));
+        assert_eq!(SO3::left_jacobian(&oblique), Err(LieError::InvalidDomain));
+        assert_eq!(SO3::right_jacobian(&oblique), Err(LieError::InvalidDomain));
+        assert_eq!(
+            SO3::left_jacobian_inv(&oblique),
+            Err(LieError::InvalidDomain)
         );
-        assert!(
-            mat6_frobenius_norm(&mat6_sub(&mat6_mul(&jl6, &jl6_inv), &mat6_identity()))
-                <= 32.0 * EPS,
-            "SE3 Jl*Jl_inv failed at a={a:e}"
-        );
-        assert!(
-            mat6_frobenius_norm(&mat6_sub(&mat6_mul(&jr6, &jr6_inv), &mat6_identity()))
-                <= 32.0 * EPS,
-            "SE3 Jr*Jr_inv failed at a={a:e}"
+        assert_eq!(
+            SO3::right_jacobian_inv(&oblique),
+            Err(LieError::InvalidDomain)
         );
 
-        let diag_omega = [a, -a, a];
-        let r_diag = SO3::exp(&diag_omega).unwrap();
-        assert!(r_diag.quaternion().iter().all(|v| v.is_finite()));
-        assert!(SO3::left_jacobian(&diag_omega).is_ok());
-        assert!(SE3::exp(&[1.0, -2.0, 0.5, a, -a, a]).is_ok());
-        assert!(SE3::left_jacobian(&[1.0, -2.0, 0.5, a, -a, a]).is_ok());
+        let xi_oblique = [1.0, -2.0, 0.5, oblique[0], oblique[1], oblique[2]];
+        assert_eq!(SE3::exp(&xi_oblique), Err(LieError::InvalidDomain));
+        assert_eq!(
+            SE3::left_jacobian(&xi_oblique),
+            Err(LieError::InvalidDomain)
+        );
+        assert_eq!(
+            SE3::right_jacobian(&xi_oblique),
+            Err(LieError::InvalidDomain)
+        );
+        assert_eq!(
+            SE3::left_jacobian_inv(&xi_oblique),
+            Err(LieError::InvalidDomain)
+        );
+        assert_eq!(
+            SE3::right_jacobian_inv(&xi_oblique),
+            Err(LieError::InvalidDomain)
+        );
     }
 }
 

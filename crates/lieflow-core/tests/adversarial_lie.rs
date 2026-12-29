@@ -74,6 +74,17 @@ fn adversarial_so3_zero_panic_and_clean_errors() {
         let r_max = SO3::exp(&[f64::MAX, 0.0, 0.0]).unwrap();
         assert!(r_max.quaternion().iter().all(|x| x.is_finite()));
 
+        assert_eq!(SO3::exp(&[1e80, 1e80, 0.0]), Err(LieError::InvalidDomain));
+        assert_eq!(SO3::exp(&[1e308, 1e308, 0.0]), Err(LieError::InvalidDomain));
+        assert_eq!(
+            SO3::left_jacobian(&[1e80, 1e80, 0.0]),
+            Err(LieError::InvalidDomain)
+        );
+        assert_eq!(
+            SO3::left_jacobian_inv(&[1e308, 1e308, 0.0]),
+            Err(LieError::InvalidDomain)
+        );
+
         let qz = SO3::from_quaternion(0.0, 0.0, 0.0, 1.0).unwrap();
         assert_eq!(qz.act(&[1e308, 0.0, 0.0]), [-1e308, 0.0, 0.0]);
         assert_eq!(SO3::vee(&SO3::hat(&[1e308, 0.0, 0.0])), [1e308, 0.0, 0.0]);
@@ -161,6 +172,14 @@ fn adversarial_se3_zero_panic_and_clean_errors() {
         assert_eq!(
             SE3::left_jacobian_inv(&[f64::MAX, 0.0, 0.0, 1.0, 0.0, 0.0]),
             Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SE3::exp(&[1.0, 0.0, 0.0, 1e80, 1e80, 0.0]),
+            Err(LieError::InvalidDomain)
+        );
+        assert_eq!(
+            SE3::left_jacobian(&[1.0, 0.0, 0.0, 1e308, 1e308, 0.0]),
+            Err(LieError::InvalidDomain)
         );
 
         let qz = SO3::from_quaternion(0.0, 0.0, 0.0, 1.0).unwrap();

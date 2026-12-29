@@ -1,8 +1,8 @@
 use crate::error::LieError;
 use crate::lie::mat::{
-    mat3_add, mat3_all_finite, mat3_det, mat3_frobenius_norm, mat3_identity, mat3_mul, mat3_neg,
-    mat3_outer, mat3_scale, mat3_sub, mat3_transpose, vec3_all_finite, vec3_cross, vec3_neg,
-    vec3_norm_and_unit,
+    is_single_axis, mat3_add, mat3_all_finite, mat3_det, mat3_frobenius_norm, mat3_identity,
+    mat3_mul, mat3_neg, mat3_outer, mat3_scale, mat3_sub, mat3_transpose, vec3_all_finite,
+    vec3_cross, vec3_neg, vec3_norm_and_unit,
 };
 use crate::lie::taylor::{
     half_theta_cot_half_theta_coeff, one_minus_cos_over_theta_sq, sin_over_theta,
@@ -13,6 +13,7 @@ const ROTATION_MATRIX_TOL: f64 = 1e-6;
 const SMALL_QUAT_VEC_NORM: f64 = 1e-4;
 const ACT_LARGE_SCALE_THRESHOLD: f64 = 1e150;
 const ACT_SMALL_SCALE_THRESHOLD: f64 = 1e-150;
+pub(crate) const MAX_OBLIQUE_ANGLE: f64 = 1.0e8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SO3 {
@@ -207,7 +208,7 @@ impl SO3 {
         ]
     }
 
-    pub fn exp(omega: &[f64; 3]) -> Result<Self, LieError> {
+    pub(crate) fn validated_norm_and_unit(omega: &[f64; 3]) -> Result<(f64, [f64; 3]), LieError> {
         if !vec3_all_finite(omega) {
             return Err(LieError::NonFiniteInput);
         }
@@ -215,6 +216,14 @@ impl SO3 {
         if !theta.is_finite() {
             return Err(LieError::NonFiniteInput);
         }
+        if !is_single_axis(omega) && theta > MAX_OBLIQUE_ANGLE {
+            return Err(LieError::InvalidDomain);
+        }
+        Ok((theta, u))
+    }
+
+    pub fn exp(omega: &[f64; 3]) -> Result<Self, LieError> {
+        let (theta, u) = Self::validated_norm_and_unit(omega)?;
         let half_theta = 0.5 * theta;
         let w = half_theta.cos();
         let (x, y, z) = if theta < SMALL_ANGLE_THRESHOLD {
@@ -259,13 +268,7 @@ impl SO3 {
     }
 
     pub fn left_jacobian(omega: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
-        if !vec3_all_finite(omega) {
-            return Err(LieError::NonFiniteInput);
-        }
-        let (theta, u) = vec3_norm_and_unit(omega);
-        if !theta.is_finite() {
-            return Err(LieError::NonFiniteInput);
-        }
+        let (theta, u) = Self::validated_norm_and_unit(omega)?;
         if theta < SMALL_ANGLE_THRESHOLD {
             let theta_sq = theta * theta;
             let skew = Self::hat(omega);
@@ -276,10 +279,9 @@ impl SO3 {
             let term2 = mat3_scale(c2, &skew_sq);
             return Ok(mat3_add(&mat3_identity(), &mat3_add(&term1, &term2)));
         }
-        let inv_theta = 1.0 / theta;
-        let sinc = theta.sin() * inv_theta;
+        let sinc = theta.sin() / theta;
         let sin_half = (0.5 * theta).sin();
-        let coeff_u = (2.0 * sin_half * sin_half) * inv_theta;
+        let coeff_u = (2.0 * sin_half * sin_half) / theta;
         let unit_skew = Self::hat(&u);
         let unit_skew_sq = mat3_mul(&unit_skew, &unit_skew);
         let uu = mat3_outer(&u);
@@ -298,13 +300,7 @@ impl SO3 {
     }
 
     pub fn left_jacobian_inv(omega: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
-        if !vec3_all_finite(omega) {
-            return Err(LieError::NonFiniteInput);
-        }
-        let (theta, u) = vec3_norm_and_unit(omega);
-        if !theta.is_finite() {
-            return Err(LieError::NonFiniteInput);
-        }
+        let (theta, u) = Self::validated_norm_and_unit(omega)?;
         if theta < SMALL_ANGLE_THRESHOLD {
             let coeff = half_theta_cot_half_theta_coeff(theta)?;
             let skew = Self::hat(omega);
@@ -320,7 +316,7 @@ impl SO3 {
         }
         let gamma = (half * half.cos()) / sin_half;
         if !gamma.is_finite() {
-            return Err(LieError::JacobianSingularity { angle: theta });
+            return Err(LieError::NonFiniteInput);
         }
         let unit_skew = Self::hat(&u);
         let unit_skew_sq = mat3_mul(&unit_skew, &unit_skew);

@@ -9,6 +9,7 @@ CORE_SRC = ROOT / "crates" / "lieflow-core" / "src"
 LAYER_RANK: dict[str, int] = {
     "error": 0,
     "lie": 1,
+    "linalg": 2,
     "basis": 2,
     "spline": 3,
     "diff": 4,

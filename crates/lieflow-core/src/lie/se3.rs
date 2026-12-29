@@ -2,7 +2,7 @@ use crate::error::LieError;
 use crate::lie::mat::{
     mat3_add, mat3_mul, mat3_mul_vec, mat3_neg, mat3_scale, mat3_zero, mat4_all_finite,
     mat6_all_finite, mat6_from_blocks, mat6_identity, mat6_neg, vec3_add, vec3_all_finite,
-    vec3_neg, vec3_norm_and_unit, vec6_all_finite,
+    vec3_neg, vec6_all_finite,
 };
 use crate::lie::so3::SO3;
 use crate::lie::taylor::{se3_q_coeffs, SMALL_ANGLE_THRESHOLD};
@@ -163,12 +163,9 @@ impl SE3 {
     }
 
     fn left_q_block(rho: &[f64; 3], theta: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
-        let (angle, u) = vec3_norm_and_unit(theta);
-        if !angle.is_finite() {
-            return Err(LieError::NonFiniteInput);
-        }
-        let p = SO3::hat(rho);
+        let (angle, u) = SO3::validated_norm_and_unit(theta)?;
         if angle < SMALL_ANGLE_THRESHOLD {
+            let p = SO3::hat(rho);
             let (c1, c2, c3) = se3_q_coeffs(angle * angle);
             let omega = SO3::hat(theta);
             let omega2 = mat3_mul(&omega, &omega);
@@ -193,25 +190,28 @@ impl SE3 {
             ));
         }
 
-        let inv_t = 1.0 / angle;
-        let sin_half_inv = (0.5 * angle).sin() * inv_t;
+        let rho_over_t = [rho[0] / angle, rho[1] / angle, rho[2] / angle];
+        let p_over_t = SO3::hat(&rho_over_t);
+        let sin_half = (0.5 * angle).sin();
         let sin_t = angle.sin();
         let cos_t = angle.cos();
+        let two_sh2_over_t = (2.0 * sin_half * sin_half) / angle;
+        let sinc = sin_t / angle;
 
-        let alpha_p = 2.0 * sin_half_inv * sin_half_inv;
-        let alpha_up = inv_t * (1.0 - sin_t * inv_t);
-        let alpha_upu = 4.0 * sin_half_inv * sin_half_inv - sin_t * inv_t;
-        let alpha_3 = inv_t * (1.0 + 0.5 * cos_t - 1.5 * sin_t * inv_t);
+        let alpha_p = two_sh2_over_t;
+        let alpha_up = 1.0 - sinc;
+        let alpha_upu = 2.0 * two_sh2_over_t - sin_t;
+        let alpha_3 = 1.0 + 0.5 * cos_t - 1.5 * sinc;
 
         let unit_skew = SO3::hat(&u);
         let u2 = mat3_mul(&unit_skew, &unit_skew);
-        let up = mat3_mul(&unit_skew, &p);
-        let pu = mat3_mul(&p, &unit_skew);
+        let up = mat3_mul(&unit_skew, &p_over_t);
+        let pu = mat3_mul(&p_over_t, &unit_skew);
         let upu = mat3_mul(&up, &unit_skew);
         let upu2 = mat3_mul(&up, &u2);
-        let u2pu = mat3_mul(&mat3_mul(&u2, &p), &unit_skew);
+        let u2pu = mat3_mul(&mat3_mul(&u2, &p_over_t), &unit_skew);
 
-        let term0 = mat3_scale(alpha_p, &p);
+        let term0 = mat3_scale(alpha_p, &p_over_t);
         let term1 = mat3_scale(alpha_up, &mat3_add(&up, &pu));
         let term2 = mat3_scale(alpha_upu, &upu);
         let term3 = mat3_scale(alpha_3, &mat3_add(&upu2, &u2pu));

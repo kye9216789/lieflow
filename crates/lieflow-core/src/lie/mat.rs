@@ -6,6 +6,11 @@ pub(crate) fn vec3_cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     ]
 }
 
+pub(crate) fn is_single_axis(v: &[f64; 3]) -> bool {
+    let nonzero = usize::from(v[0] != 0.0) + usize::from(v[1] != 0.0) + usize::from(v[2] != 0.0);
+    nonzero <= 1
+}
+
 pub(crate) fn vec3_norm_and_unit(v: &[f64; 3]) -> (f64, [f64; 3]) {
     let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
     if max_abs == 0.0 {

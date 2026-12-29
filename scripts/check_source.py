@@ -46,8 +46,8 @@ def check_faer_isolation(errors: list[str]) -> None:
         if is_linalg:
             continue
         text = path.read_text(encoding="utf-8")
-        if re.search(r"\bfaer::", text):
-            errors.append(f"faer:: usage outside linalg module in {path.relative_to(ROOT)}")
+        if re.search(r"\bfaer::|\buse\s+faer\b|\bextern\s+crate\s+faer\b", text):
+            errors.append(f"faer usage outside linalg module in {path.relative_to(ROOT)}")
 
 
 def main() -> int:
