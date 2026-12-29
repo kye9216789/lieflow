@@ -265,7 +265,7 @@ def test_status_mask_and_shapes():
     u[0] = float("nan")
     u.requires_grad_()
     *out, status = eval_se3_jets(3, k, b, d, u, return_status=True)
-    assert status.dtype == torch.uint32 and status.item() == 2
+    assert status.dtype == torch.uint32 and status.item() == (2 | 4)
     loss = sum(torch.where(t.isfinite(), t, 0).sum() for t in out)
     gd, gu = torch.autograd.grad(loss, (d, u))
     assert torch.isfinite(gd).all() and gu[0] == 0
@@ -571,3 +571,41 @@ def test_spatial_status_graph_replay():
             torch.testing.assert_close(
                 captured, evaluate(), rtol=0.0, atol=0.0, equal_nan=True
             )
+
+
+@pytest.mark.parametrize("fn", [split_se3_eval_jets, chronopath_split_se3_jets])
+def test_split_body_combine_overflow(fn):
+    k = torch.tensor([0.0, 0.0, 1.0, 1.0], dtype=F64, device="cuda")
+    b = k.new_tensor(
+        [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 1e308, 0.0, 0.0]]
+    )
+    d = k.new_zeros(2, 6)
+    d[1, 5] = 2.5
+    kwargs = {"max_order": 2} if fn is split_se3_eval_jets else {}
+    out = fn(1, k, b, d, k[:1], frame="body", return_status=True, **kwargs)
+    assert torch.isneginf(out[3][0, 1])
+    assert out[-1].item() & 4
+
+
+@pytest.mark.parametrize("frame", ["body", "world"])
+@pytest.mark.parametrize(
+    "fn",
+    [
+        eval_se3_jets,
+        split_se3_eval_jets,
+        chronopath_se3_jets,
+        chronopath_split_se3_jets,
+    ],
+)
+def test_pose_narrowing_overflow(fn, frame):
+    k = torch.tensor([0.0, 0.0, 1.0, 1.0], dtype=F32, device="cuda")
+    b = k.new_tensor([[1.0, 0.0, 0.0, 0.0, 3.402e38, 0.0, 0.0]]).repeat(2, 1)
+    d = torch.zeros((2, 6), device="cuda", dtype=torch.bfloat16)
+    u = d.new_zeros(1)
+    chrono = fn in (chronopath_se3_jets, chronopath_split_se3_jets)
+    kwargs = {"return_quat": True} if chrono else {"max_order": 1}
+    out = fn(1, k, b, d, u, frame=frame, return_status=True, **kwargs)
+    assert out[1].dtype == torch.bfloat16 and torch.isposinf(out[1][0, 0])
+    if chrono:
+        assert torch.isposinf(out[-2][0, 4])
+    assert out[-1].item() & 4

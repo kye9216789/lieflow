@@ -265,3 +265,38 @@ def test_torch_fullgraph_named_results():
     actual = torch.compile(fn, backend="eager", fullgraph=True)(d, u)
     assert isinstance(actual, lf.ChronoPathSE3JetsFull)
     torch.testing.assert_close(actual, fn(d, u))
+
+
+def test_split_body_combine_overflow():
+    import torch
+    import lieflow.torch as lt
+
+    k = torch.tensor([0.0, 0.0, 1.0, 1.0], dtype=torch.float64)
+    b = k.new_tensor(
+        [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 1e308, 0.0, 0.0]]
+    )
+    d = k.new_zeros(2, 6)
+    d[1, 5] = 2.5
+    with pytest.raises(lf.NumericalOverflowError):
+        lt.split_se3_eval_jets(1, k, b, d, k[:1], 2, frame="body")
+    with pytest.raises(lf.NumericalOverflowError):
+        lt.chronopath_split_se3_jets(1, k, b, d, k[:1], frame="body")
+
+
+@pytest.mark.parametrize("frame", ["body", "world"])
+def test_pose_narrowing_overflow(frame):
+    import torch
+    import lieflow.torch as lt
+
+    k = torch.tensor([0.0, 0.0, 1.0, 1.0], dtype=torch.float64)
+    b = k.new_tensor([[1.0, 0.0, 0.0, 0.0, 1e40, 0.0, 0.0]]).repeat(2, 1)
+    d = torch.zeros((2, 6), dtype=torch.float32)
+    u = d.new_tensor([0.25])
+    for fn in (
+        lt.se3_eval_jets,
+        lt.split_se3_eval_jets,
+        lt.chronopath_se3_jets,
+        lt.chronopath_split_se3_jets,
+    ):
+        with pytest.raises(lf.NumericalOverflowError):
+            fn(1, k, b, d, u, frame=frame)

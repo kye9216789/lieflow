@@ -736,21 +736,25 @@ def _evaluate(p, k, b, d, u, order, width, return_status=False, left=False):
     return values
 
 
-def _frame_result(result, frame, status):
-    if frame != "body" and (status is not None or not result.vel.is_cuda):
-        finite = (
-            torch.isfinite(result.vel).all()
-            & torch.isfinite(result.acc).all()
-            & torch.isfinite(result.jerk).all()
+def _check_outputs(outputs, status):
+    if status is None and outputs[0].is_cuda:
+        return None
+    finite = torch.isfinite(outputs[0]).all()
+    for i in range(1, len(outputs)):
+        finite = finite & torch.isfinite(outputs[i]).all()
+    if status is not None:
+        return (status.view(torch.int32) | ((~finite).to(torch.int32) * 4)).view(
+            torch.uint32
         )
-        if status is not None:
-            status = (status.view(torch.int32) | ((~finite).to(torch.int32) * 4)).view(
-                torch.uint32
-            )
-        elif torch.compiler.is_compiling():
-            torch._assert_async(finite, "Non-finite frame derivatives")
-        elif not finite:
-            raise _core.NumericalOverflowError("Non-finite frame derivatives")
+    if torch.compiler.is_compiling():
+        torch._assert_async(finite, "Non-finite jet output")
+    elif not finite:
+        raise _core.NumericalOverflowError("Non-finite jet output")
+    return None
+
+
+def _jet_result(result, status):
+    status = _check_outputs(result, status)
     return (*result, status) if status is not None else result
 
 
@@ -787,7 +791,7 @@ def eval_so3_jets(
         torch.linalg.cross,
         torch.cat,
     )
-    return _frame_result(result, frame, values[-1] if return_status else None)
+    return _jet_result(result, values[-1] if return_status else None)
 
 
 def eval_se3_jets(
@@ -819,7 +823,7 @@ def eval_se3_jets(
         torch.linalg.cross,
         torch.cat,
     )
-    return _frame_result(result, frame, values[-1] if return_status else None)
+    return _jet_result(result, values[-1] if return_status else None)
 
 
 so3_eval_jets = eval_so3_jets
@@ -907,7 +911,7 @@ def split_se3_eval_jets(
         status = (rotation[-1].view(torch.int32) | status.view(torch.int32)).view(
             torch.uint32
         )
-    return _frame_result(result, frame, status if return_status else None)
+    return _jet_result(result, status if return_status else None)
 
 
 def _chronopath(
@@ -936,11 +940,14 @@ def _chronopath(
         **extra,
     )
     out = (values[0], values[1], values[2], values[3], values[4])
+    status = values[-1] if return_status else None
     if return_quat:
         q = _quat(values[0])
-        out += (torch.cat((torch.where(q[..., :1] < 0, -q, q), values[1]), -1),)
+        pose_quat = torch.cat((torch.where(q[..., :1] < 0, -q, q), values[1]), -1)
+        status = _check_outputs((pose_quat,), status)
+        out += (pose_quat,)
     result = jets.chrono(out, return_jerk, return_quat)
-    return (*result, values[-1]) if return_status else result
+    return (*result, status) if return_status else result
 
 
 def chronopath_se3_jets(
