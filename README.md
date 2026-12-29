@@ -25,7 +25,7 @@ rtgeomdl  ──►  lieflow  ──►  chronopath
 - **Exact telescoping cumulative derivatives:** Cumulative basis derivatives $\tilde{B}_j^{(r)}(u)$ ($r \le 4$) are computed analytically via lower-degree B-spline basis derivatives without finite differences, propagating exact body-frame velocity, acceleration, and jerk jets alongside moving-time ($u$) and control-pose tangent derivatives.
 - **Singularity-safe numerics:**
   - Small-angle regimes ($\theta < 1.6\text{ rad}$) use degree-11/14 Horner Taylor expansions with full IEEE-754 `f64` precision.
-  - Near $\theta = \pi$, $J_l^{-1}$ uses the half-angle form $\frac{\theta}{2}\cot(\frac{\theta}{2})$ rather than $\frac{1 - \cos\theta}{\sin\theta}$, eliminating removable $0/0$ cancellation at $\pi$ while explicitly guarding true $2\pi k$ Jacobian singularities (`LieError::JacobianSingularity`).
+  - Near $\theta = \pi$, $J_l^{-1}$ uses the half-angle form $\frac{1}{\theta^2} - \frac{1}{2\theta}\cot(\frac{\theta}{2})$ rather than $\frac{1}{\theta^2} - \frac{1 + \cos\theta}{2\theta\sin\theta}$, eliminating removable $0/0$ cancellation at $\theta = \pi$ while explicitly guarding true $2\pi k$ Jacobian singularities (`LieError::JacobianSingularity`).
 
 ## Workspace Crate Map
 
@@ -162,6 +162,8 @@ Measured on Apple M1 Pro (10-core: 8P + 2E, `arm64`), Rust `1.90.0`, release pro
 | `SE3` $p=3$ VJP serial / Rayon | 108.2 / 109.6 µs | 445.7 / 209.4 µs | 3.419 ms / 363.9 µs | 13.619 ms / 1.166 ms | **3.51 M/s** (11.7×) |
 | `SO3` $p=3$ CSR (`pose` / `jet ord=2`) | — | 212.7 / 243.3 µs | 629.6 / 941.2 µs | — | 1.63 / 1.09 M/s |
 | `SE3` $p=3$ CSR (`pose` / `jet ord=2`) | — | 580.3 / 964.0 µs | 2.278 / 3.415 ms | — | 0.45 / 0.30 M/s |
+
+> **Notes:** At $M = 64$ (below `PARALLEL_BATCH_THRESHOLD = 256`), the Rayon batch entrypoints take the serial bypass without spawning worker tasks. For serial workspace VJP (`vjp_jets_batch_with_workspace_into`) at $M > 256$ (`BATCH_STACK_LIMIT = 256`), `lieflow-core` executes a two-pass atomic staging path to preserve zero-mutation error semantics without heap allocation, whereas Rayon accumulates into thread-local buffers.
 
 See [`docs/gpu-backend-design.md`](docs/gpu-backend-design.md) for the benchmark-grounded GPU/MPS backend roadmap (CUDA NVRTC, Metal/MPS, CUDA Graph-safe PyTorch ops, and JAX XLA FFI v1).
 
