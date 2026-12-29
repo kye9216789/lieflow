@@ -55,6 +55,31 @@ pub fn lie_err_to_py(err: CoreLieError) -> PyErr {
     }
 }
 
+pub fn checked_mul_len(count: usize, stride: usize) -> Result<usize, CoreLieError> {
+    count
+        .checked_mul(stride)
+        .ok_or(CoreLieError::Basis(CoreBasisError::NumericalOverflow))
+}
+
+pub fn try_with_capacity<T>(cap: usize) -> Result<Vec<T>, CoreLieError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(cap)
+        .map_err(|_| CoreLieError::Basis(CoreBasisError::NumericalOverflow))?;
+    Ok(out)
+}
+
+pub fn try_alloc_vec<T: Clone>(len: usize, val: T) -> Result<Vec<T>, CoreLieError> {
+    let mut out = try_with_capacity(len)?;
+    out.resize(len, val);
+    Ok(out)
+}
+
+pub fn snapshot_slice(slice: &[f64]) -> Result<Vec<f64>, CoreLieError> {
+    let mut out = try_with_capacity(slice.len())?;
+    out.extend_from_slice(slice);
+    Ok(out)
+}
+
 #[allow(clippy::disallowed_methods)]
 pub fn as_c_slice_1d<'a>(arr: &'a PyReadonlyArray1<'_, f64>, name: &str) -> PyResult<&'a [f64]> {
     if !arr.is_c_contiguous() {
@@ -176,7 +201,7 @@ pub fn vec_to_pyarray_dyn<'py>(
 
 pub fn parse_so3_slice(flat: &[f64]) -> Result<Vec<SO3>, CoreLieError> {
     let n = flat.len() / 4;
-    let mut poses = Vec::with_capacity(n);
+    let mut poses = try_with_capacity(n)?;
     for chunk in flat.chunks_exact(4) {
         poses.push(SO3::from_quaternion(
             chunk[0], chunk[1], chunk[2], chunk[3],
@@ -187,7 +212,7 @@ pub fn parse_so3_slice(flat: &[f64]) -> Result<Vec<SO3>, CoreLieError> {
 
 pub fn parse_se3_slice(flat: &[f64]) -> Result<Vec<SE3>, CoreLieError> {
     let n = flat.len() / 7;
-    let mut poses = Vec::with_capacity(n);
+    let mut poses = try_with_capacity(n)?;
     for chunk in flat.chunks_exact(7) {
         let rot = SO3::from_quaternion(chunk[0], chunk[1], chunk[2], chunk[3])?;
         poses.push(SE3::from_rot_trans(rot, [chunk[4], chunk[5], chunk[6]])?);
@@ -197,7 +222,7 @@ pub fn parse_se3_slice(flat: &[f64]) -> Result<Vec<SE3>, CoreLieError> {
 
 pub fn retract_so3_ctrl(base_flat: &[f64], delta_flat: &[f64]) -> Result<Vec<SO3>, CoreLieError> {
     let n = base_flat.len() / 4;
-    let mut poses = Vec::with_capacity(n);
+    let mut poses = try_with_capacity(n)?;
     for (b, d) in base_flat.chunks_exact(4).zip(delta_flat.chunks_exact(3)) {
         let q = SO3::from_quaternion(b[0], b[1], b[2], b[3])?;
         poses.push(q.rplus(&[d[0], d[1], d[2]])?);
@@ -207,13 +232,18 @@ pub fn retract_so3_ctrl(base_flat: &[f64], delta_flat: &[f64]) -> Result<Vec<SO3
 
 pub fn retract_se3_ctrl(base_flat: &[f64], delta_flat: &[f64]) -> Result<Vec<SE3>, CoreLieError> {
     let n = base_flat.len() / 7;
-    let mut poses = Vec::with_capacity(n);
+    let mut poses = try_with_capacity(n)?;
     for (b, d) in base_flat.chunks_exact(7).zip(delta_flat.chunks_exact(6)) {
         let rot = SO3::from_quaternion(b[0], b[1], b[2], b[3])?;
         let base = SE3::from_rot_trans(rot, [b[4], b[5], b[6]])?;
         poses.push(base.rplus(&[d[0], d[1], d[2], d[3], d[4], d[5]])?);
     }
     Ok(poses)
+}
+
+#[inline]
+pub fn all_finite(slice: &[f64]) -> bool {
+    slice.iter().all(|v| v.is_finite())
 }
 
 #[inline]

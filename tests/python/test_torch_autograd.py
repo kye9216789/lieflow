@@ -259,3 +259,39 @@ def test_torch_fp32_parity_and_create_graph_rejection_and_chronopath():
         atol=1e-6,
         rtol=1e-5,
     )
+
+
+def test_torch_partial_output_unmaterialized_grads():
+    rng = np.random.default_rng(4101)
+    degree = 3
+    num_ctrl = 7
+    knots = torch.tensor(lieflow.uniform_clamped_knots(degree, num_ctrl), dtype=torch.float64)
+    params = torch.tensor([0.18, 0.51, 0.83], dtype=torch.float64, requires_grad=True)
+
+    base_so3 = torch.tensor(
+        lieflow.so3_exp(rng.uniform(-0.5, 0.5, size=(num_ctrl, 3))), dtype=torch.float64
+    )
+    delta_so3 = torch.tensor(
+        rng.uniform(-0.25, 0.25, size=(num_ctrl, 3)), dtype=torch.float64, requires_grad=True
+    )
+    assert torch.autograd.gradcheck(
+        lambda d, u: eval_so3_jets(degree, knots, base_so3, d, u, max_order=2)[1],
+        (delta_so3, params),
+        eps=1e-6,
+        atol=1e-6,
+        rtol=1e-5,
+    )
+
+    base_se3 = torch.tensor(
+        lieflow.se3_exp(rng.uniform(-0.5, 0.5, size=(num_ctrl, 6))), dtype=torch.float64
+    )
+    delta_se3 = torch.tensor(
+        rng.uniform(-0.25, 0.25, size=(num_ctrl, 6)), dtype=torch.float64, requires_grad=True
+    )
+    assert torch.autograd.gradcheck(
+        lambda d, u: eval_se3_jets(degree, knots, base_se3, d, u, max_order=2)[2],
+        (delta_se3, params),
+        eps=1e-6,
+        atol=1e-6,
+        rtol=1e-5,
+    )

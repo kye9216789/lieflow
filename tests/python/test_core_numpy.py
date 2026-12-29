@@ -321,3 +321,126 @@ def test_exception_hierarchy_and_fortran_rejection():
     assert not strided_params.flags.c_contiguous
     with pytest.raises(DomainError):
         _core.eval_so3_jets(3, knots, ctrl, strided_params, 1)
+
+
+def test_uniform_open_knots_bounds_and_spline_immutability():
+    with pytest.raises(LieError):
+        _core.uniform_open_knots(1, 2**61, 0.1, 0.0)
+    with pytest.raises(LieError):
+        _core.uniform_open_knots(3, 10**14, 0.1, 0.0)
+
+    with pytest.raises(DomainError):
+        SO3Spline.uniform_clamped(3, np.zeros(4, dtype=np.float64))
+    with pytest.raises(DomainError):
+        SO3Spline.uniform_open(3, np.zeros(4, dtype=np.float64))
+    with pytest.raises(DomainError):
+        SE3Spline.uniform_clamped(3, np.zeros(7, dtype=np.float64))
+    with pytest.raises(DomainError):
+        SE3Spline.uniform_open(3, np.zeros(7, dtype=np.float64))
+
+    ctrl_so3 = lieflow.so3_exp(
+        np.array([[0.0, 0.0, 0.0], [0.2, 0.1, 0.0], [0.4, 0.2, 0.1], [0.6, 0.3, 0.2]])
+    )
+    knots = _core.uniform_clamped_knots(3, 4)
+    sp_so3 = SO3Spline(3, knots, ctrl_so3)
+    knots[0] = -99.0
+    ctrl_so3[0, 0] = 0.0
+    assert sp_so3.knots[0] == 0.0
+    assert sp_so3.domain == (0.0, 1.0)
+    assert not sp_so3.knots.flags.writeable
+    assert not sp_so3.control_poses.flags.writeable
+    with pytest.raises(ValueError):
+        sp_so3.knots[0] = 5.0
+
+    ctrl_se3 = lieflow.se3_exp(
+        np.array(
+            [
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.2, 0.0, 0.0, 0.2, 0.1, 0.0],
+                [0.4, 0.1, 0.0, 0.4, 0.2, 0.1],
+                [0.6, 0.2, 0.1, 0.6, 0.3, 0.2],
+            ]
+        )
+    )
+    knots_se3 = _core.uniform_clamped_knots(3, 4)
+    sp_se3 = SE3Spline(3, knots_se3, ctrl_se3)
+    assert not sp_se3.knots.flags.writeable
+    assert not sp_se3.control_poses.flags.writeable
+
+
+def test_jvp_empty_params_validation_and_vjp_jvp_overflow():
+    degree = 3
+    num_ctrl = 4
+    knots = _core.uniform_clamped_knots(degree, num_ctrl)
+    empty_u = np.empty(0, dtype=np.float64)
+
+    base_so3 = lieflow.so3_exp(
+        np.array([[0.0, 0.0, 0.0], [0.2, 0.1, 0.0], [0.4, -0.2, 0.1], [0.6, 0.3, -0.1]])
+    )
+    delta_so3 = np.array(
+        [[0.2, -0.3, 0.4], [-0.1, 0.25, 0.15], [0.3, 0.1, -0.2], [-0.2, 0.15, 0.35]],
+        dtype=np.float64,
+    )
+    nan_d_so3 = np.zeros((num_ctrl, 3), dtype=np.float64)
+    nan_d_so3[1, 2] = np.nan
+
+    with pytest.raises(BasisError):
+        _core.jvp_so3_jets_from_tangent(degree, knots, base_so3, delta_so3, empty_u, 4)
+    with pytest.raises(DomainError):
+        _core.jvp_so3_jets_from_tangent(
+            degree, knots, base_so3, delta_so3, empty_u, 1, d_delta_ctrl=nan_d_so3
+        )
+
+    base_se3 = lieflow.se3_exp(
+        np.array(
+            [
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.3, -0.1, 0.2, 0.2, 0.1, 0.0],
+                [0.6, 0.2, -0.1, 0.4, -0.2, 0.1],
+                [0.9, 0.0, 0.4, 0.6, 0.3, -0.1],
+            ]
+        )
+    )
+    delta_se3 = np.array(
+        [
+            [0.1, 0.2, -0.1, 0.2, -0.3, 0.4],
+            [-0.2, 0.1, 0.3, -0.1, 0.25, 0.15],
+            [0.2, -0.15, 0.1, 0.3, 0.1, -0.2],
+            [-0.1, 0.3, -0.2, -0.2, 0.15, 0.35],
+        ],
+        dtype=np.float64,
+    )
+    nan_d_se3 = np.zeros((num_ctrl, 6), dtype=np.float64)
+    nan_d_se3[2, 4] = np.nan
+
+    with pytest.raises(BasisError):
+        _core.jvp_se3_jets_from_tangent(degree, knots, base_se3, delta_se3, empty_u, 4)
+    with pytest.raises(DomainError):
+        _core.jvp_se3_jets_from_tangent(
+            degree, knots, base_se3, delta_se3, empty_u, 1, d_delta_ctrl=nan_d_se3
+        )
+
+    u_single = np.array([0.45], dtype=np.float64)
+    huge_vel_so3 = np.array([[1.5e308, 1.5e308, 1.5e308]], dtype=np.float64)
+    with pytest.raises(NumericalOverflowError):
+        _core.vjp_so3_jets_from_tangent(
+            degree, knots, base_so3, delta_so3, u_single, 1, bar_vel=huge_vel_so3
+        )
+
+    huge_vel_se3 = np.full((1, 6), 1.5e308, dtype=np.float64)
+    with pytest.raises(NumericalOverflowError):
+        _core.vjp_se3_jets_from_tangent(
+            degree, knots, base_se3, delta_se3, u_single, 1, bar_vel=huge_vel_se3
+        )
+
+    huge_d_so3 = np.full((num_ctrl, 3), 1.5e308, dtype=np.float64)
+    with pytest.raises(NumericalOverflowError):
+        _core.jvp_so3_jets_from_tangent(
+            degree, knots, base_so3, delta_so3, u_single, 1, d_delta_ctrl=huge_d_so3
+        )
+
+    huge_d_se3 = np.full((num_ctrl, 6), 1.5e308, dtype=np.float64)
+    with pytest.raises(NumericalOverflowError):
+        _core.jvp_se3_jets_from_tangent(
+            degree, knots, base_se3, delta_se3, u_single, 1, d_delta_ctrl=huge_d_se3
+        )

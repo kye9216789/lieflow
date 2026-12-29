@@ -1,10 +1,29 @@
 #![forbid(unsafe_code)]
 
-use lieflow_core::{LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, SE3, SO3};
+use lieflow_core::{BasisError, LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, SE3, SO3};
 use wasm_bindgen::prelude::*;
 
 fn to_js_err(err: LieError) -> JsError {
     JsError::new(&err.to_string())
+}
+
+fn checked_mul_len(count: usize, stride: usize) -> Result<usize, LieError> {
+    count
+        .checked_mul(stride)
+        .ok_or(LieError::Basis(BasisError::NumericalOverflow))
+}
+
+fn try_with_capacity<T>(cap: usize) -> Result<Vec<T>, LieError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(cap)
+        .map_err(|_| LieError::Basis(BasisError::NumericalOverflow))?;
+    Ok(out)
+}
+
+fn try_alloc_vec<T: Clone>(len: usize, val: T) -> Result<Vec<T>, LieError> {
+    let mut out = try_with_capacity(len)?;
+    out.resize(len, val);
+    Ok(out)
 }
 
 fn validate_flat_stride(slice: &[f64], stride: usize) -> Result<usize, LieError> {
@@ -19,7 +38,7 @@ fn validate_flat_stride(slice: &[f64], stride: usize) -> Result<usize, LieError>
 
 fn parse_so3_flat(quats: &[f64]) -> Result<Vec<SO3>, LieError> {
     let n = validate_flat_stride(quats, 4)?;
-    let mut poses = Vec::with_capacity(n);
+    let mut poses = try_with_capacity(n)?;
     for c in quats.chunks_exact(4) {
         poses.push(SO3::from_quaternion(c[0], c[1], c[2], c[3])?);
     }
@@ -28,7 +47,7 @@ fn parse_so3_flat(quats: &[f64]) -> Result<Vec<SO3>, LieError> {
 
 fn parse_se3_flat(poses_flat: &[f64]) -> Result<Vec<SE3>, LieError> {
     let n = validate_flat_stride(poses_flat, 7)?;
-    let mut poses = Vec::with_capacity(n);
+    let mut poses = try_with_capacity(n)?;
     for c in poses_flat.chunks_exact(7) {
         let rot = SO3::from_quaternion(c[0], c[1], c[2], c[3])?;
         poses.push(SE3::from_rot_trans(rot, [c[4], c[5], c[6]])?);
@@ -38,7 +57,7 @@ fn parse_se3_flat(poses_flat: &[f64]) -> Result<Vec<SE3>, LieError> {
 
 fn so3_exp_inner(omega: &[f64]) -> Result<Vec<f64>, LieError> {
     let n = validate_flat_stride(omega, 3)?;
-    let mut out = Vec::with_capacity(n * 4);
+    let mut out = try_with_capacity(checked_mul_len(n, 4)?)?;
     for c in omega.chunks_exact(3) {
         out.extend_from_slice(&SO3::exp(&[c[0], c[1], c[2]])?.quaternion());
     }
@@ -47,7 +66,7 @@ fn so3_exp_inner(omega: &[f64]) -> Result<Vec<f64>, LieError> {
 
 fn so3_log_inner(quats: &[f64]) -> Result<Vec<f64>, LieError> {
     let n = validate_flat_stride(quats, 4)?;
-    let mut out = Vec::with_capacity(n * 3);
+    let mut out = try_with_capacity(checked_mul_len(n, 3)?)?;
     for c in quats.chunks_exact(4) {
         let r = SO3::from_quaternion(c[0], c[1], c[2], c[3])?;
         out.extend_from_slice(&r.log());
@@ -57,7 +76,7 @@ fn so3_log_inner(quats: &[f64]) -> Result<Vec<f64>, LieError> {
 
 fn so3_to_matrix_inner(quats: &[f64]) -> Result<Vec<f64>, LieError> {
     let n = validate_flat_stride(quats, 4)?;
-    let mut out = Vec::with_capacity(n * 9);
+    let mut out = try_with_capacity(checked_mul_len(n, 9)?)?;
     for c in quats.chunks_exact(4) {
         let m = SO3::from_quaternion(c[0], c[1], c[2], c[3])?.to_matrix();
         for row in &m {
@@ -69,7 +88,7 @@ fn so3_to_matrix_inner(quats: &[f64]) -> Result<Vec<f64>, LieError> {
 
 fn se3_exp_inner(xi: &[f64]) -> Result<Vec<f64>, LieError> {
     let n = validate_flat_stride(xi, 6)?;
-    let mut out = Vec::with_capacity(n * 7);
+    let mut out = try_with_capacity(checked_mul_len(n, 7)?)?;
     for c in xi.chunks_exact(6) {
         let t = SE3::exp(&[c[0], c[1], c[2], c[3], c[4], c[5]])?;
         out.extend_from_slice(&t.rotation().quaternion());
@@ -80,7 +99,7 @@ fn se3_exp_inner(xi: &[f64]) -> Result<Vec<f64>, LieError> {
 
 fn se3_log_inner(poses: &[f64]) -> Result<Vec<f64>, LieError> {
     let n = validate_flat_stride(poses, 7)?;
-    let mut out = Vec::with_capacity(n * 6);
+    let mut out = try_with_capacity(checked_mul_len(n, 6)?)?;
     for c in poses.chunks_exact(7) {
         let r = SO3::from_quaternion(c[0], c[1], c[2], c[3])?;
         let t = SE3::from_rot_trans(r, [c[4], c[5], c[6]])?;
@@ -91,7 +110,7 @@ fn se3_log_inner(poses: &[f64]) -> Result<Vec<f64>, LieError> {
 
 fn se3_to_matrix_inner(poses: &[f64]) -> Result<Vec<f64>, LieError> {
     let n = validate_flat_stride(poses, 7)?;
-    let mut out = Vec::with_capacity(n * 16);
+    let mut out = try_with_capacity(checked_mul_len(n, 16)?)?;
     for c in poses.chunks_exact(7) {
         let r = SO3::from_quaternion(c[0], c[1], c[2], c[3])?;
         let t = SE3::from_rot_trans(r, [c[4], c[5], c[6]])?;
@@ -145,7 +164,9 @@ impl WasmSO3Spline {
         control_quats: &[f64],
     ) -> Result<Self, LieError> {
         let poses = parse_so3_flat(control_quats)?;
-        let inner = SO3Spline::new(degree, knots.to_vec(), poses)?;
+        let mut owned_knots = try_with_capacity(knots.len())?;
+        owned_knots.extend_from_slice(knots);
+        let inner = SO3Spline::new(degree, owned_knots, poses)?;
         Ok(Self { inner })
     }
 
@@ -171,9 +192,9 @@ impl WasmSO3Spline {
     }
 
     fn eval_batch_inner(&self, params: &[f64]) -> Result<Vec<f64>, LieError> {
-        let mut poses = vec![SO3::identity(); params.len()];
+        let mut poses = try_alloc_vec(params.len(), SO3::identity())?;
         self.inner.eval_batch_into(params, &mut poses)?;
-        let mut out = Vec::with_capacity(params.len() * 4);
+        let mut out = try_with_capacity(checked_mul_len(params.len(), 4)?)?;
         for p in poses {
             out.extend_from_slice(&p.quaternion());
         }
@@ -182,7 +203,7 @@ impl WasmSO3Spline {
 
     fn eval_jet_inner(&self, u: f64, max_order: usize) -> Result<Vec<f64>, LieError> {
         let jet = self.inner.eval_jet(u, max_order)?;
-        let mut out = Vec::with_capacity(13);
+        let mut out = try_with_capacity(13)?;
         out.extend_from_slice(&jet.pose.quaternion());
         out.extend_from_slice(&jet.vel);
         out.extend_from_slice(&jet.acc);
@@ -195,18 +216,19 @@ impl WasmSO3Spline {
         params: &[f64],
         max_order: usize,
     ) -> Result<Vec<f64>, LieError> {
-        let mut jets = vec![
+        let out_len = checked_mul_len(params.len(), 13)?;
+        let mut jets = try_alloc_vec(
+            params.len(),
             SO3Jet {
                 pose: SO3::identity(),
                 vel: [0.0; 3],
                 acc: [0.0; 3],
                 jerk: [0.0; 3],
-            };
-            params.len()
-        ];
+            },
+        )?;
         self.inner
             .eval_jets_batch_into(params, max_order, &mut jets)?;
-        let mut out = Vec::with_capacity(params.len() * 13);
+        let mut out = try_with_capacity(out_len)?;
         for jet in jets {
             out.extend_from_slice(&jet.pose.quaternion());
             out.extend_from_slice(&jet.vel);
@@ -290,7 +312,9 @@ impl WasmSE3Spline {
         control_poses: &[f64],
     ) -> Result<Self, LieError> {
         let poses = parse_se3_flat(control_poses)?;
-        let inner = SE3Spline::new(degree, knots.to_vec(), poses)?;
+        let mut owned_knots = try_with_capacity(knots.len())?;
+        owned_knots.extend_from_slice(knots);
+        let inner = SE3Spline::new(degree, owned_knots, poses)?;
         Ok(Self { inner })
     }
 
@@ -313,16 +337,17 @@ impl WasmSE3Spline {
 
     fn eval_inner(&self, u: f64) -> Result<Vec<f64>, LieError> {
         let p = self.inner.eval(u)?;
-        let mut out = Vec::with_capacity(7);
+        let mut out = try_with_capacity(7)?;
         out.extend_from_slice(&p.rotation().quaternion());
         out.extend_from_slice(&p.translation());
         Ok(out)
     }
 
     fn eval_batch_inner(&self, params: &[f64]) -> Result<Vec<f64>, LieError> {
-        let mut poses = vec![SE3::identity(); params.len()];
+        let out_len = checked_mul_len(params.len(), 7)?;
+        let mut poses = try_alloc_vec(params.len(), SE3::identity())?;
         self.inner.eval_batch_into(params, &mut poses)?;
-        let mut out = Vec::with_capacity(params.len() * 7);
+        let mut out = try_with_capacity(out_len)?;
         for p in poses {
             out.extend_from_slice(&p.rotation().quaternion());
             out.extend_from_slice(&p.translation());
@@ -332,7 +357,7 @@ impl WasmSE3Spline {
 
     fn eval_jet_inner(&self, u: f64, max_order: usize) -> Result<Vec<f64>, LieError> {
         let jet = self.inner.eval_jet(u, max_order)?;
-        let mut out = Vec::with_capacity(25);
+        let mut out = try_with_capacity(25)?;
         out.extend_from_slice(&jet.pose.rotation().quaternion());
         out.extend_from_slice(&jet.pose.translation());
         out.extend_from_slice(&jet.vel);
@@ -346,18 +371,19 @@ impl WasmSE3Spline {
         params: &[f64],
         max_order: usize,
     ) -> Result<Vec<f64>, LieError> {
-        let mut jets = vec![
+        let out_len = checked_mul_len(params.len(), 25)?;
+        let mut jets = try_alloc_vec(
+            params.len(),
             SE3Jet {
                 pose: SE3::identity(),
                 vel: [0.0; 6],
                 acc: [0.0; 6],
                 jerk: [0.0; 6],
-            };
-            params.len()
-        ];
+            },
+        )?;
         self.inner
             .eval_jets_batch_into(params, max_order, &mut jets)?;
-        let mut out = Vec::with_capacity(params.len() * 25);
+        let mut out = try_with_capacity(out_len)?;
         for jet in jets {
             out.extend_from_slice(&jet.pose.rotation().quaternion());
             out.extend_from_slice(&jet.pose.translation());
@@ -630,5 +656,27 @@ mod tests {
         assert_close_slice(&open_j[13..19], &core_j.acc);
         assert_close_slice(&open_j[19..25], &core_j.jerk);
         assert_close_slice(&custom_j, &open_j);
+    }
+
+    #[test]
+    fn wasm_fallible_batch_allocation_errors_cleanly() {
+        assert_eq!(
+            checked_mul_len(usize::MAX / 2, 25),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+        assert_eq!(
+            try_with_capacity::<f64>(usize::MAX / 4),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+        let dummy_jet = SE3Jet {
+            pose: SE3::identity(),
+            vel: [0.0; 6],
+            acc: [0.0; 6],
+            jerk: [0.0; 6],
+        };
+        assert_eq!(
+            try_alloc_vec(usize::MAX / 8, dummy_jet),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
     }
 }

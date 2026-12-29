@@ -153,7 +153,7 @@ def check_no_rust_comments(errors: list[str]) -> None:
 
 
 def check_no_python_comments(errors: list[str]) -> None:
-    py_dirs = [PYTHON_PKG_DIR, PYTHON_TESTS_DIR]
+    py_dirs = [PYTHON_PKG_DIR, PYTHON_TESTS_DIR, ROOT / "scripts"]
     for base in py_dirs:
         if not base.exists():
             continue

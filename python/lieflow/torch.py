@@ -77,6 +77,7 @@ class _SO3JetsFromTangent(torch.autograd.Function):
         ctx.max_order = int(max_order)
         ctx.out_dtype = torch.promote_types(delta_ctrl.dtype, params.dtype)
         ctx.out_device = delta_ctrl.device
+        ctx.set_materialize_grads(False)
         ctx.save_for_backward(knots, base_ctrl_q, delta_ctrl, params)
         ctx.save_for_forward(knots, base_ctrl_q, delta_ctrl, params)
 
@@ -188,6 +189,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
         ctx.max_order = int(max_order)
         ctx.out_dtype = torch.promote_types(delta_ctrl.dtype, params.dtype)
         ctx.out_device = delta_ctrl.device
+        ctx.set_materialize_grads(False)
         ctx.save_for_backward(knots, base_ctrl_qt, delta_ctrl, params)
         ctx.save_for_forward(knots, base_ctrl_qt, delta_ctrl, params)
 

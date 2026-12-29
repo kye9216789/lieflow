@@ -220,3 +220,77 @@ def test_jax_vjp_and_chronopath_se3_jets():
     )
     np.testing.assert_allclose(np.asarray(g_delta, dtype=np.float64), fd_delta, atol=atol, rtol=rtol)
     np.testing.assert_allclose(np.asarray(g_params, dtype=np.float64), fd_params, atol=atol, rtol=rtol)
+
+
+def test_jax_integer_inputs_promote_to_real_float():
+    x64 = bool(jax.config.jax_enable_x64)
+    expected_dtype = jnp.float64 if x64 else jnp.float32
+    atol = 1e-12 if x64 else 1e-5
+
+    degree = 3
+    num_ctrl = 4
+    knots_np = lieflow.uniform_clamped_knots(degree, num_ctrl)
+    base_so3_np = lieflow.so3_exp(
+        np.array(
+            [
+                [0.2, -0.3, 0.25],
+                [0.5, 0.1, -0.2],
+                [-0.2, 0.4, 0.3],
+                [0.1, -0.2, 0.6],
+            ],
+            dtype=np.float64,
+        )
+    )
+    int_delta_so3 = jnp.zeros((num_ctrl, 3), dtype=jnp.int32)
+    int_params = jnp.array([0], dtype=jnp.int32)
+
+    rot_i, vel_i, acc_i, jerk_i = eval_so3_jets(
+        degree, knots_np, base_so3_np, int_delta_so3, int_params, max_order=3
+    )
+    rot_f, vel_f, acc_f, jerk_f = eval_so3_jets(
+        degree,
+        knots_np,
+        base_so3_np,
+        jnp.zeros((num_ctrl, 3), dtype=expected_dtype),
+        jnp.array([0.0], dtype=expected_dtype),
+        max_order=3,
+    )
+    for arr in (rot_i, vel_i, acc_i, jerk_i):
+        assert arr.dtype == expected_dtype
+    assert abs(float(rot_i[0, 0, 0])) > 0.5
+    np.testing.assert_allclose(np.asarray(rot_i), np.asarray(rot_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(vel_i), np.asarray(vel_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(acc_i), np.asarray(acc_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(jerk_i), np.asarray(jerk_f), atol=atol)
+
+    base_se3_np = lieflow.se3_exp(
+        np.array(
+            [
+                [0.3, -0.2, 0.4, 0.2, -0.3, 0.25],
+                [0.6, 0.1, 0.2, 0.5, 0.1, -0.2],
+                [0.9, 0.4, -0.1, -0.2, 0.4, 0.3],
+                [1.2, 0.2, 0.5, 0.1, -0.2, 0.6],
+            ],
+            dtype=np.float64,
+        )
+    )
+    int_delta_se3 = jnp.zeros((num_ctrl, 6), dtype=jnp.int32)
+    rot_se3_i, trans_se3_i, vel_se3_i, acc_se3_i, jerk_se3_i = eval_se3_jets(
+        degree, knots_np, base_se3_np, int_delta_se3, int_params, max_order=3
+    )
+    rot_se3_f, trans_se3_f, vel_se3_f, acc_se3_f, jerk_se3_f = eval_se3_jets(
+        degree,
+        knots_np,
+        base_se3_np,
+        jnp.zeros((num_ctrl, 6), dtype=expected_dtype),
+        jnp.array([0.0], dtype=expected_dtype),
+        max_order=3,
+    )
+    for arr in (rot_se3_i, trans_se3_i, vel_se3_i, acc_se3_i, jerk_se3_i):
+        assert arr.dtype == expected_dtype
+    assert abs(float(rot_se3_i[0, 0, 0])) > 0.5
+    np.testing.assert_allclose(np.asarray(rot_se3_i), np.asarray(rot_se3_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(trans_se3_i), np.asarray(trans_se3_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(vel_se3_i), np.asarray(vel_se3_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(acc_se3_i), np.asarray(acc_se3_f), atol=atol)
+    np.testing.assert_allclose(np.asarray(jerk_se3_i), np.asarray(jerk_se3_f), atol=atol)

@@ -39,11 +39,17 @@ def _as_f64_c_array(values: ArrayLike) -> NDArray[np.float64]:
     return arr
 
 
+def _copy_readonly_f64(values: ArrayLike) -> NDArray[np.float64]:
+    arr = np.array(values, dtype=np.float64, order="C", copy=True)
+    arr.flags.writeable = False
+    return arr
+
+
 class SO3Spline:
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
         self._degree = int(degree)
-        self._knots = _as_f64_c_array(knots)
-        self._control_poses = _as_f64_c_array(control_poses)
+        self._knots = _copy_readonly_f64(knots)
+        self._control_poses = _copy_readonly_f64(control_poses)
         if self._knots.ndim != 1 or self._control_poses.ndim != 2:
             raise DomainError("knots must be 1D and control_poses must be 2D (N, 4)")
         probe = np.empty(0, dtype=np.float64)
@@ -56,6 +62,8 @@ class SO3Spline:
     @classmethod
     def uniform_clamped(cls, degree: int, control_poses: ArrayLike) -> SO3Spline:
         ctrl = _as_f64_c_array(control_poses)
+        if ctrl.ndim != 2:
+            raise DomainError(f"control_poses must be 2D (N, 4), got shape {ctrl.shape}")
         knots = uniform_clamped_knots(int(degree), int(ctrl.shape[0]))
         return cls(degree, knots, ctrl)
 
@@ -68,6 +76,8 @@ class SO3Spline:
         t0: float = 0.0,
     ) -> SO3Spline:
         ctrl = _as_f64_c_array(control_poses)
+        if ctrl.ndim != 2:
+            raise DomainError(f"control_poses must be 2D (N, 4), got shape {ctrl.shape}")
         knots = uniform_open_knots(int(degree), int(ctrl.shape[0]), float(dt), float(t0))
         return cls(degree, knots, ctrl)
 
@@ -127,8 +137,8 @@ class SO3Spline:
 class SE3Spline:
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
         self._degree = int(degree)
-        self._knots = _as_f64_c_array(knots)
-        self._control_poses = _as_f64_c_array(control_poses)
+        self._knots = _copy_readonly_f64(knots)
+        self._control_poses = _copy_readonly_f64(control_poses)
         if self._knots.ndim != 1 or self._control_poses.ndim != 2:
             raise DomainError("knots must be 1D and control_poses must be 2D (N, 7)")
         probe = np.empty(0, dtype=np.float64)
@@ -141,6 +151,8 @@ class SE3Spline:
     @classmethod
     def uniform_clamped(cls, degree: int, control_poses: ArrayLike) -> SE3Spline:
         ctrl = _as_f64_c_array(control_poses)
+        if ctrl.ndim != 2:
+            raise DomainError(f"control_poses must be 2D (N, 7), got shape {ctrl.shape}")
         knots = uniform_clamped_knots(int(degree), int(ctrl.shape[0]))
         return cls(degree, knots, ctrl)
 
@@ -153,6 +165,8 @@ class SE3Spline:
         t0: float = 0.0,
     ) -> SE3Spline:
         ctrl = _as_f64_c_array(control_poses)
+        if ctrl.ndim != 2:
+            raise DomainError(f"control_poses must be 2D (N, 7), got shape {ctrl.shape}")
         knots = uniform_open_knots(int(degree), int(ctrl.shape[0]), float(dt), float(t0))
         return cls(degree, knots, ctrl)
 

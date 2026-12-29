@@ -14,6 +14,14 @@ def _as_c_f64(arr: Any) -> np.ndarray:
     return np.ascontiguousarray(arr, dtype=np.float64)
 
 
+def _promote_real_float_dtype(*arrays: jax.Array) -> jnp.dtype:
+    default_dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+    promoted = jnp.result_type(*arrays)
+    if jnp.issubdtype(promoted, jnp.floating):
+        return promoted
+    return default_dtype
+
+
 @partial(jax.custom_vjp, nondiff_argnums=(0, 5))
 def _so3_jets_impl(
     degree: int,
@@ -24,7 +32,7 @@ def _so3_jets_impl(
     max_order: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     m = int(params.shape[0])
-    out_dtype = jnp.result_type(delta_ctrl, params)
+    out_dtype = _promote_real_float_dtype(delta_ctrl, params)
     np_out_dtype = np.dtype(out_dtype)
 
     def _cb(k_np: np.ndarray, b_np: np.ndarray, d_np: np.ndarray, p_np: np.ndarray):
@@ -82,8 +90,8 @@ def _so3_jets_bwd(
     bar_rot, bar_vel, bar_acc, bar_jerk = cotangents
     n = int(delta_ctrl.shape[0])
     m = int(params.shape[0])
-    delta_dtype = delta_ctrl.dtype
-    params_dtype = params.dtype
+    delta_dtype = _promote_real_float_dtype(delta_ctrl)
+    params_dtype = _promote_real_float_dtype(params)
     np_delta_dtype = np.dtype(delta_dtype)
     np_params_dtype = np.dtype(params_dtype)
 
@@ -147,7 +155,7 @@ def _se3_jets_impl(
     max_order: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     m = int(params.shape[0])
-    out_dtype = jnp.result_type(delta_ctrl, params)
+    out_dtype = _promote_real_float_dtype(delta_ctrl, params)
     np_out_dtype = np.dtype(out_dtype)
 
     def _cb(k_np: np.ndarray, b_np: np.ndarray, d_np: np.ndarray, p_np: np.ndarray):
@@ -207,8 +215,8 @@ def _se3_jets_bwd(
     bar_rot, bar_trans, bar_vel, bar_acc, bar_jerk = cotangents
     n = int(delta_ctrl.shape[0])
     m = int(params.shape[0])
-    delta_dtype = delta_ctrl.dtype
-    params_dtype = params.dtype
+    delta_dtype = _promote_real_float_dtype(delta_ctrl)
+    params_dtype = _promote_real_float_dtype(params)
     np_delta_dtype = np.dtype(delta_dtype)
     np_params_dtype = np.dtype(params_dtype)
 
@@ -273,12 +281,19 @@ def eval_so3_jets(
     params: Any,
     max_order: int = 3,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    delta_arr = jnp.asarray(delta_ctrl)
+    params_arr = jnp.asarray(params)
+    float_dtype = _promote_real_float_dtype(delta_arr, params_arr)
+    if not jnp.issubdtype(delta_arr.dtype, jnp.floating):
+        delta_arr = delta_arr.astype(float_dtype)
+    if not jnp.issubdtype(params_arr.dtype, jnp.floating):
+        params_arr = params_arr.astype(float_dtype)
     return _so3_jets_impl(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_q),
-        jnp.asarray(delta_ctrl),
-        jnp.asarray(params),
+        delta_arr,
+        params_arr,
         int(max_order),
     )
 
@@ -291,12 +306,19 @@ def eval_se3_jets(
     params: Any,
     max_order: int = 3,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    delta_arr = jnp.asarray(delta_ctrl)
+    params_arr = jnp.asarray(params)
+    float_dtype = _promote_real_float_dtype(delta_arr, params_arr)
+    if not jnp.issubdtype(delta_arr.dtype, jnp.floating):
+        delta_arr = delta_arr.astype(float_dtype)
+    if not jnp.issubdtype(params_arr.dtype, jnp.floating):
+        params_arr = params_arr.astype(float_dtype)
     return _se3_jets_impl(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_qt),
-        jnp.asarray(delta_ctrl),
-        jnp.asarray(params),
+        delta_arr,
+        params_arr,
         int(max_order),
     )
 
