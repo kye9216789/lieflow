@@ -1,11 +1,13 @@
 use rtgeomdl_basis::BasisError;
 use thiserror::Error;
 
-#[derive(Debug, Error, Clone, Copy, PartialEq)]
+#[derive(Debug, Error, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum LieError {
     #[error("non-finite floating-point input")]
     NonFiniteInput,
+    #[error("numerical overflow")]
+    NumericalOverflow,
     #[error("quaternion norm is zero or collapsed under subnormal arithmetic")]
     ZeroNormQuaternion,
     #[error("invalid rotation matrix (orthogonality error: {orthogonality_err}, det: {det})")]

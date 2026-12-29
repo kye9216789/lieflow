@@ -2,7 +2,6 @@
 use rayon::prelude::*;
 use rtgeomdl_basis::basis::{find_span_side, Side};
 use rtgeomdl_basis::knot::generate_uniform;
-use rtgeomdl_basis::BasisError;
 
 use crate::error::LieError;
 use crate::lie::mat::vec3_all_finite;
@@ -238,7 +237,7 @@ impl SO3Spline {
             || (max_order >= 2 && !vec3_all_finite(&dxi))
             || (max_order >= 3 && !vec3_all_finite(&ddxi))
         {
-            return Err(LieError::Basis(BasisError::NumericalOverflow));
+            return Err(LieError::NumericalOverflow);
         }
 
         Ok(SO3Jet {
@@ -351,7 +350,7 @@ impl SO3Spline {
                     |ws_res, (p_chunk, o_chunk)| {
                         let ws = match ws_res {
                             Ok(ws) => ws,
-                            Err(err) => return Err(*err),
+                            Err(err) => return Err(err.clone()),
                         };
                         for (&u, dst) in p_chunk.iter().zip(o_chunk.iter_mut()) {
                             *dst = self.eval_jet_with_workspace(u, max_order, Side::Right, ws)?;
@@ -395,7 +394,7 @@ impl SO3Spline {
                     |ws_res, (p_chunk, o_chunk)| {
                         let ws = match ws_res {
                             Ok(ws) => ws,
-                            Err(err) => return Err(*err),
+                            Err(err) => return Err(err.clone()),
                         };
                         for (&u, dst) in p_chunk.iter().zip(o_chunk.iter_mut()) {
                             *dst = self.eval_with_workspace(u, ws)?;

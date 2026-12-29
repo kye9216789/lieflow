@@ -13,7 +13,7 @@ rtgeomdl  ──►  lieflow  ──►  chronopath
  knots)         jets & AD)     control)
 ```
 
-- **`rtgeomdl`** supplies exact B-spline basis evaluation, knot vectors, and CSR sparse matrix primitives (currently vendored as a temporary drop-in crate `crates/rtgeomdl-basis` until upstream `rtgeomdl` is published).
+- **`rtgeomdl`** supplies exact B-spline basis evaluation, knot vectors, and CSR sparse matrix primitives via the published crates.io dependency [`rtgeomdl-basis`](https://crates.io/crates/rtgeomdl-basis) (`0.5.4`, zero default runtime dependencies).
 - **`lieflow`** lifts cumulative B-splines onto $\mathrm{SO}(3)$ and $\mathrm{SE}(3)$, providing arbitrary-degree position/velocity/acceleration/jerk jets, forward-mode JVP, reverse-mode VJP, and sparse CSR control-pose Jacobians.
 - **`chronopath`** consumes geometric $\mathrm{SE}(3)$ jets $(R(s), p(s), \xi_s, \xi_{ss})$ via `lieflow.torch.chronopath_se3_jets` and `lieflow.jax.chronopath_se3_jets` for differentiable trajectory optimization and control.
 
@@ -31,9 +31,8 @@ rtgeomdl  ──►  lieflow  ──►  chronopath
 
 | Crate / Path | Role | Dependencies / Constraints |
 |---|---|---|
-| [`crates/lieflow-core`](crates/lieflow-core) | Pure-Rust CPU core (`SO3`, `SE3`, splines, `diff`, `parallel`, `linalg`) | `#![forbid(unsafe_code)]`, MSRV 1.86, zero-alloc workspace APIs |
-| [`crates/rtgeomdl-basis`](crates/rtgeomdl-basis) | Temporary drop-in B-spline basis, knot, and CSR crate | `#![forbid(unsafe_code)]`, optional `exact-recovery` |
-| [`crates/lieflow-py`](crates/lieflow-py) + [`python/lieflow`](python/lieflow) | PyO3/maturin extension (`lieflow._core`) + NumPy, PyTorch, JAX autograd | `pyo3`, `numpy`, optional `torch` / `jax` |
+| [`crates/lieflow-core`](crates/lieflow-core) | Pure-Rust CPU core (`SO3`, `SE3`, splines, `diff`, `parallel`, `linalg`) | `#![forbid(unsafe_code)]`, MSRV 1.86, zero-alloc workspace APIs, upstream `rtgeomdl-basis 0.5.4` (crates.io) |
+| [`crates/lieflow-py`](crates/lieflow-py) + [`python/lieflow`](python/lieflow) | PyO3/maturin extension (`lieflow._core`) + NumPy, PyTorch, JAX autograd | `pyo3`, `numpy`, upstream `rtgeomdl-basis 0.5.4`, optional `torch` / `jax` |
 | [`crates/lieflow-wasm`](crates/lieflow-wasm) | Pure-CPU WebAssembly bindings (`wasm32-unknown-unknown`) | `#![forbid(unsafe_code)]`, no `rayon`/`faer` |
 
 ## Quick Start

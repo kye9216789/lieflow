@@ -6,7 +6,7 @@ use crate::error::LieError;
 fn try_alloc_vec<T: Clone>(len: usize, val: T) -> Result<Vec<T>, LieError> {
     let mut v = Vec::new();
     v.try_reserve_exact(len)
-        .map_err(|_| LieError::Basis(BasisError::NumericalOverflow))?;
+        .map_err(|_| LieError::NumericalOverflow)?;
     v.resize(len, val);
     Ok(v)
 }
@@ -28,7 +28,8 @@ pub fn csr_to_faer_csc(csr: &CsrMatrix) -> Result<SparseColMat<usize, f64>, LieE
     let mut col_ptrs = try_alloc_vec(col_ptrs_len, 0usize)?;
     let mut row_indices = try_alloc_vec(nnz, 0usize)?;
     let mut values = try_alloc_vec(nnz, 0.0_f64)?;
-    csr.write_csc_into(&mut col_ptrs, &mut row_indices, &mut values)?;
+    let mut cursor = try_alloc_vec(csr.ncols, 0usize)?;
+    csr.write_csc_into(&mut values, &mut row_indices, &mut col_ptrs, &mut cursor)?;
 
     for col in 0..csr.ncols {
         let start = col_ptrs[col];

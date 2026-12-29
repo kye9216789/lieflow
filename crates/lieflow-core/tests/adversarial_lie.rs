@@ -487,11 +487,11 @@ fn adversarial_spline_zero_panic_and_clean_errors() {
         let mut ws_r_ov = sp_r_overflow.workspace().unwrap();
         assert_eq!(
             sp_r_overflow.eval_jet(1.5e-103, 3),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(
             sp_r_overflow.eval_jet_with_workspace(1.5e-103, 3, Side::Right, &mut ws_r_ov),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
 
         let poses_1e250 = vec![
@@ -506,11 +506,11 @@ fn adversarial_spline_zero_panic_and_clean_errors() {
         let mut ws_t_250 = sp_t_250.workspace().unwrap();
         assert_eq!(
             sp_t_250.eval_jet(0.5e-25, 3),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(
             sp_t_250.eval_jet_with_workspace(0.5e-25, 3, Side::Right, &mut ws_t_250),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
 
         let rot_z90 = SO3::exp(&[0.0, 0.0, 0.5 * PI]).unwrap();
@@ -522,13 +522,10 @@ fn adversarial_spline_zero_panic_and_clean_errors() {
         ];
         let sp_t_308 = SE3Spline::uniform_clamped(3, poses_1p6e308).unwrap();
         let mut ws_t_308 = sp_t_308.workspace().unwrap();
-        assert_eq!(
-            sp_t_308.eval_jet(0.2, 0),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
-        );
+        assert_eq!(sp_t_308.eval_jet(0.2, 0), Err(LieError::NumericalOverflow));
         assert_eq!(
             sp_t_308.eval_jet_with_workspace(0.2, 0, Side::Right, &mut ws_t_308),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
 
         let poses_lin_308 = vec![
@@ -539,11 +536,11 @@ fn adversarial_spline_zero_panic_and_clean_errors() {
         let mut ws_lin_308 = sp_lin_308.workspace().unwrap();
         assert_eq!(
             sp_lin_308.eval_jet(0.0, 1),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(
             sp_lin_308.eval_jet_with_workspace(0.0, 1, Side::Right, &mut ws_lin_308),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
 
         let same_deg_diff_knots_r =
@@ -884,7 +881,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
         let d_ov_r = vec![[1.0, 0.5, -0.5]; 6];
         assert_eq!(
             sp_r_ov.jvp_jet_with_workspace(1.5e-103, 3, Side::Right, &d_ov_r, 1.0, &mut ws_r_ov),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(
             sp_r_ov.vjp_jet_active_with_workspace_into(
@@ -895,7 +892,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 &mut bar_r,
                 &mut ws_r_ov
             ),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(bar_r, [[7.0; 3]; 4]);
         assert_eq!(
@@ -906,7 +903,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 &mut jac_r,
                 &mut ws_r_ov
             ),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(jac_r, [[[7.0; 3]; 3]; 4]);
 
@@ -921,7 +918,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 &mut ov_batch_u_r,
                 &mut ws_r_ov
             ),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(ov_batch_ctrl_r, vec![[11.0; 3]; 6]);
         assert_eq!(ov_batch_u_r, vec![11.0; 2]);
@@ -933,7 +930,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 &mut ov_batch_ctrl_r,
                 &mut ov_batch_u_r
             ),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(ov_batch_ctrl_r, vec![[11.0; 3]; 6]);
         assert_eq!(ov_batch_u_r, vec![11.0; 2]);
@@ -957,7 +954,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 &mut bar_t,
                 &mut ws_t_ov
             ),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(bar_t, [[7.0; 6]; 4]);
         assert_eq!(
@@ -968,7 +965,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 &mut jac_t,
                 &mut ws_t_ov
             ),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(jac_t, [[[7.0; 6]; 6]; 4]);
 
@@ -990,7 +987,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                     &mut sentinel_u_r,
                     &mut ws_r
                 ),
-                Err(LieError::Basis(BasisError::NumericalOverflow))
+                Err(LieError::NumericalOverflow)
             );
             assert!(sentinel_ctrl_r.iter().all(|v| *v == [91.0; 3]));
             assert!(sentinel_u_r.iter().all(|&v| v == 91.0));
@@ -1002,7 +999,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                     &mut sentinel_ctrl_r,
                     &mut sentinel_u_r
                 ),
-                Err(LieError::Basis(BasisError::NumericalOverflow))
+                Err(LieError::NumericalOverflow)
             );
             assert!(sentinel_ctrl_r.iter().all(|v| *v == [91.0; 3]));
             assert!(sentinel_u_r.iter().all(|&v| v == 91.0));
@@ -1020,7 +1017,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                     &mut sentinel_u_t,
                     &mut ws_t
                 ),
-                Err(LieError::Basis(BasisError::NumericalOverflow))
+                Err(LieError::NumericalOverflow)
             );
             assert!(sentinel_ctrl_t.iter().all(|v| *v == [91.0; 6]));
             assert!(sentinel_u_t.iter().all(|&v| v == 91.0));
@@ -1032,7 +1029,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                     &mut sentinel_ctrl_t,
                     &mut sentinel_u_t
                 ),
-                Err(LieError::Basis(BasisError::NumericalOverflow))
+                Err(LieError::NumericalOverflow)
             );
             assert!(sentinel_ctrl_t.iter().all(|v| *v == [91.0; 6]));
             assert!(sentinel_u_t.iter().all(|&v| v == 91.0));
@@ -1065,7 +1062,7 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 };
                 assert!(matches!(
                     csr_to_faer_csc(&huge_empty_csr),
-                    Err(LieError::Basis(BasisError::NumericalOverflow))
+                    Err(LieError::NumericalOverflow)
                 ));
             }
         }

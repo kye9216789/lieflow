@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use lieflow_core::{BasisError, LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, SE3, SO3};
+use lieflow_core::{LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, SE3, SO3};
 use wasm_bindgen::prelude::*;
 
 fn to_js_err(err: LieError) -> JsError {
@@ -8,15 +8,13 @@ fn to_js_err(err: LieError) -> JsError {
 }
 
 fn checked_mul_len(count: usize, stride: usize) -> Result<usize, LieError> {
-    count
-        .checked_mul(stride)
-        .ok_or(LieError::Basis(BasisError::NumericalOverflow))
+    count.checked_mul(stride).ok_or(LieError::NumericalOverflow)
 }
 
 fn try_with_capacity<T>(cap: usize) -> Result<Vec<T>, LieError> {
     let mut out = Vec::new();
     out.try_reserve_exact(cap)
-        .map_err(|_| LieError::Basis(BasisError::NumericalOverflow))?;
+        .map_err(|_| LieError::NumericalOverflow)?;
     Ok(out)
 }
 
@@ -662,11 +660,11 @@ mod tests {
     fn wasm_fallible_batch_allocation_errors_cleanly() {
         assert_eq!(
             checked_mul_len(usize::MAX / 2, 25),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         assert_eq!(
             try_with_capacity::<f64>(usize::MAX / 4),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
         let dummy_jet = SE3Jet {
             pose: SE3::identity(),
@@ -676,7 +674,7 @@ mod tests {
         };
         assert_eq!(
             try_alloc_vec(usize::MAX / 8, dummy_jet),
-            Err(LieError::Basis(BasisError::NumericalOverflow))
+            Err(LieError::NumericalOverflow)
         );
     }
 }

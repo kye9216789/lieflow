@@ -1,11 +1,9 @@
-use rtgeomdl_basis::BasisError;
-
 use crate::error::LieError;
 
 #[inline]
 pub(crate) fn map_internal_err(err: LieError) -> LieError {
     match err {
-        LieError::NonFiniteInput => LieError::Basis(BasisError::NumericalOverflow),
+        LieError::NonFiniteInput => LieError::NumericalOverflow,
         other => other,
     }
 }

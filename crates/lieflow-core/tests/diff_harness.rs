@@ -1180,7 +1180,8 @@ fn verify_csr_csc_and_faer(csr: &CsrMatrix, x: &[f64]) {
     let mut col_ptrs = vec![0usize; csr.ncols + 1];
     let mut row_indices = vec![0usize; csr.data.len()];
     let mut values = vec![0.0_f64; csr.data.len()];
-    csr.write_csc_into(&mut col_ptrs, &mut row_indices, &mut values)
+    let mut cursor = vec![0usize; csr.ncols];
+    csr.write_csc_into(&mut values, &mut row_indices, &mut col_ptrs, &mut cursor)
         .unwrap();
 
     let y_csr = csr_matvec(csr, x);

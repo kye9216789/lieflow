@@ -40,8 +40,6 @@ jobs:
           cargo test -p lieflow-core --no-default-features
           cargo test -p lieflow-core --no-default-features --test alloc_count -- --test-threads=1
           cargo test -p lieflow-core --no-default-features --features diff --test alloc_count -- --test-threads=1
-      - name: Test rtgeomdl-basis exact-recovery
-        run: cargo test -p rtgeomdl-basis --features exact-recovery
       - name: Governance & layering checks
         run: |
           python3 scripts/check_source.py
@@ -59,8 +57,6 @@ jobs:
           cargo +1.86.0 check -p lieflow-core --no-default-features
           cargo +1.86.0 check -p lieflow-core
           cargo +1.86.0 check -p lieflow-core --all-features
-          cargo +1.86.0 check -p rtgeomdl-basis
-          cargo +1.86.0 check -p rtgeomdl-basis --features exact-recovery
           cargo +1.86.0 check -p lieflow-wasm
 
   wasm:

@@ -24,7 +24,7 @@ Measured on Apple M1 Pro (10-core: 8P + 2E, `arm64`, Rust `1.90.0` release, `opt
 
 | Workload Regime | Typical Shape $(B, M)$ | Total Queries $B \times M$ | Extrapolated CPU Rayon Time (`SE3` $p=3$, `ord=2`) | Target Backend Hypothesis |
 |---|---|---:|---:|---|
-| Single-trajectory MPC / `chronopath` | $(1, 16\text{–}256)$ | $16\text{–}256$ | 7–75 µs fwd / 27–209 µs VJP (measured) | **CPU (`lieflow-core`)** — GPU launch + transfer overhead exceeds CPU time |
+| Single-trajectory MPC / `chronopath` | $(1, 16\text{–}256)$ | $16\text{–}256$ | ~7–75 µs fwd / ~27–209 µs VJP ($M=16$ extrapolated; $M=64\text{..}4096$ measured) | **CPU (`lieflow-core`)** — GPU launch + transfer overhead exceeds CPU time |
 | Small-batch planning / trajectory scoring | $(16\text{–}32, 32\text{–}64)$ | $512\text{–}2{,}048$ | ~80–180 µs fwd / ~260–650 µs VJP | **Expected crossover band** — target GPU break-even around $B \times M \gtrsim 1{,}024$ (VJP) / $2{,}048\text{–}4{,}096$ (fwd) for device-resident tensors |
 | RL / Diffusion Policy / VLA decoding | $(64\text{–}1024, 32\text{–}128)$ | $2{,}048\text{–}131{,}072$ | ~0.2–9.4 ms fwd / ~0.7–37 ms VJP (+ H2D/D2H) | **GPU (CUDA / Metal)** — eliminates host-device sync; target $> 10\times$ step speedup to be validated |
 | Large-scale offline rollout / imitation batch | $(1024\text{–}4096, 64\text{–}256)$ | $65{,}536\text{–}1{,}048{,}576$ | ~4.7–75 ms fwd / ~18.7–300 ms VJP (+ H2D/D2H) | **GPU (CUDA)** — target sub-millisecond to low-millisecond fused kernels |
@@ -39,7 +39,7 @@ Key measured observations driving this architecture:
 Following `rtgeomdl` and `chronopath` conventions:
 
 - **`lieflow-core` and `lieflow-wasm` stay 100% Pure Rust CPU:** `#![forbid(unsafe_code)]`, MSRV `1.86`, zero CUDA, Metal, OpenCL, or `wgpu` dependencies. Every reference mathematical formula, Taylor polynomial, and error contract remains authoritative in `lieflow-core`.
-- **Isolated accelerator bridge:** GPU kernels and FFI glue live in an optional sibling crate (`crates/lieflow-gpu`) or native C/CUDA/Metal modules loaded dynamically by `python/lieflow/torch.py` and `python/lieflow/jax.py`. `scripts/check_source.py` continues enforcing purity and zero-unsafe guarantees across `lieflow-core`, `rtgeomdl-basis`, and `lieflow-wasm`.
+- **Isolated accelerator bridge:** GPU kernels and FFI glue live in an optional sibling crate (`crates/lieflow-gpu`) or native C/CUDA/Metal modules loaded dynamically by `python/lieflow/torch.py` and `python/lieflow/jax.py`. `scripts/check_source.py` continues enforcing purity and zero-unsafe guarantees across `lieflow-core`, `lieflow-py`, and `lieflow-wasm` (while upstream `rtgeomdl-basis` independently enforces `#![forbid(unsafe_code)]`).
 - **Backend dispatch policy:**
   - CPU tensors $\to$ `lieflow-core` (Rayon).
   - CUDA tensors (`f32` or `f64`) $\to$ CUDA driver/NVRTC kernels on caller's `CUstream`.

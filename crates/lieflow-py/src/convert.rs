@@ -30,15 +30,13 @@ pub fn domain_err(msg: impl Into<String>) -> PyErr {
 }
 
 pub fn basis_err_to_py(err: CoreBasisError) -> PyErr {
-    match err {
-        CoreBasisError::NumericalOverflow => NumericalOverflowError::new_err(err.to_string()),
-        other => BasisError::new_err(other.to_string()),
-    }
+    BasisError::new_err(err.to_string())
 }
 
 pub fn lie_err_to_py(err: CoreLieError) -> PyErr {
     match err {
         CoreLieError::JacobianSingularity { .. } => SingularityError::new_err(err.to_string()),
+        CoreLieError::NumericalOverflow => NumericalOverflowError::new_err(err.to_string()),
         CoreLieError::Basis(inner) => basis_err_to_py(inner),
         CoreLieError::NonFiniteInput
         | CoreLieError::ZeroNormQuaternion
@@ -58,13 +56,13 @@ pub fn lie_err_to_py(err: CoreLieError) -> PyErr {
 pub fn checked_mul_len(count: usize, stride: usize) -> Result<usize, CoreLieError> {
     count
         .checked_mul(stride)
-        .ok_or(CoreLieError::Basis(CoreBasisError::NumericalOverflow))
+        .ok_or(CoreLieError::NumericalOverflow)
 }
 
 pub fn try_with_capacity<T>(cap: usize) -> Result<Vec<T>, CoreLieError> {
     let mut out = Vec::new();
     out.try_reserve_exact(cap)
-        .map_err(|_| CoreLieError::Basis(CoreBasisError::NumericalOverflow))?;
+        .map_err(|_| CoreLieError::NumericalOverflow)?;
     Ok(out)
 }
 

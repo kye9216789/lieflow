@@ -131,7 +131,7 @@ fn so3_forward_tape(
         jerk: ddxi,
     };
     if !jet_all_finite(&jet, max_order) {
-        return Err(LieError::Basis(BasisError::NumericalOverflow));
+        return Err(LieError::NumericalOverflow);
     }
     Ok(jet)
 }
@@ -280,7 +280,7 @@ fn so3_reverse_sweep(
     vec_add_assign(&mut bar_eta[0], &bar_p);
 
     if !bar_u.is_finite() || !bar_eta[..stride].iter().all(vec_all_finite) {
-        return Err(LieError::Basis(BasisError::NumericalOverflow));
+        return Err(LieError::NumericalOverflow);
     }
     Ok(bar_u)
 }
@@ -418,7 +418,7 @@ impl SO3Spline {
             jerk: d_ddxi,
         };
         if !jet_all_finite(&jet, max_order) || !tangent_all_finite(&tan, max_order) {
-            return Err(LieError::Basis(BasisError::NumericalOverflow));
+            return Err(LieError::NumericalOverflow);
         }
         Ok((jet, tan))
     }
@@ -649,7 +649,7 @@ impl SO3Spline {
                 }
             }
             if !ws.batch_bar_so3[..num_ctrl].iter().all(vec_all_finite) {
-                return Err(LieError::Basis(BasisError::NumericalOverflow));
+                return Err(LieError::NumericalOverflow);
             }
             bar_ctrl_out[..num_ctrl].copy_from_slice(&ws.batch_bar_so3[..num_ctrl]);
             bar_params_out[..m].copy_from_slice(&bar_params_buf[..m]);
@@ -685,12 +685,12 @@ impl SO3Spline {
             for k in 0..stride {
                 vec_add_assign(&mut ws.batch_bar_so3[first + k], &ws.bar_eta_so3[k]);
                 if !vec_all_finite(&ws.batch_bar_so3[first + k]) {
-                    return Err(LieError::Basis(BasisError::NumericalOverflow));
+                    return Err(LieError::NumericalOverflow);
                 }
             }
         }
         if !ws.batch_bar_so3[..num_ctrl].iter().all(vec_all_finite) {
-            return Err(LieError::Basis(BasisError::NumericalOverflow));
+            return Err(LieError::NumericalOverflow);
         }
 
         bar_ctrl_out[..num_ctrl].copy_from_slice(&ws.batch_bar_so3[..num_ctrl]);
@@ -795,7 +795,7 @@ impl SO3Spline {
                     |ws_res, ((((p_ch, c_ch), f_ch), a_ch), bp_ch)| {
                         let ws = match ws_res {
                             Ok(ws) => ws,
-                            Err(err) => return Err(*err),
+                            Err(err) => return Err(err.clone()),
                         };
                         for (i, (&u, cot)) in p_ch.iter().zip(c_ch.iter()).enumerate() {
                             let span = find_span_side(n, p, u, self.knots(), Side::Right)?;
@@ -839,7 +839,7 @@ impl SO3Spline {
                 }
             }
             if !bar_ctrl_tmp.iter().all(vec_all_finite) {
-                return Err(LieError::Basis(BasisError::NumericalOverflow));
+                return Err(LieError::NumericalOverflow);
             }
             bar_ctrl_out[..num_ctrl].copy_from_slice(&bar_ctrl_tmp);
             bar_params_out[..m].copy_from_slice(&bar_params_tmp);
@@ -885,7 +885,7 @@ impl SO3Spline {
             }
         }
         if !ws.batch_bar_so3[..num_ctrl].iter().all(vec_all_finite) {
-            return Err(LieError::Basis(BasisError::NumericalOverflow));
+            return Err(LieError::NumericalOverflow);
         }
         bar_ctrl_out[..num_ctrl].copy_from_slice(&ws.batch_bar_so3[..num_ctrl]);
         bar_params_out[..m].copy_from_slice(&bar_params_tmp);
@@ -951,7 +951,7 @@ impl SO3Spline {
         mat_add_assign(&mut ws.jac_so3[0], &m_0);
 
         if !ws.jac_so3[..stride].iter().all(mat_all_finite) {
-            return Err(LieError::Basis(BasisError::NumericalOverflow));
+            return Err(LieError::NumericalOverflow);
         }
         jac_ctrl_active[..stride].copy_from_slice(&ws.jac_so3[..stride]);
         Ok((jet1.pose, base, jet1.vel))
@@ -1037,7 +1037,7 @@ impl SO3Spline {
         }
 
         if !vec_all_finite(&dy_du) || !ws.jac_so3[..stride].iter().all(mat_all_finite) {
-            return Err(LieError::Basis(BasisError::NumericalOverflow));
+            return Err(LieError::NumericalOverflow);
         }
         jac_ctrl_active[..stride].copy_from_slice(&ws.jac_so3[..stride]);
         Ok((jet, span - p, dy_du))

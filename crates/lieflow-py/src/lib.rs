@@ -18,7 +18,7 @@ use numpy::{
     PyReadonlyArrayDyn,
 };
 use pyo3::prelude::*;
-use rtgeomdl_basis::knot::{generate_uniform, validate_knot_domain};
+use rtgeomdl_basis::knot::{generate_uniform, validate_knot_vector};
 
 const MAX_KNOT_LEN: usize = 64_000_000;
 const MAX_SPLINE_DERIV_ORDER: usize = 3;
@@ -377,7 +377,7 @@ fn uniform_open_knots<'py>(
         }
         knots.push(val);
     }
-    validate_knot_domain(&knots, degree, num_ctrl)
+    validate_knot_vector(&knots, degree, num_ctrl, false, true)
         .map_err(|_| lie_err_to_py(CoreLieError::InvalidKnotVector))?;
     Ok(vec_to_pyarray1(py, knots))
 }
@@ -749,7 +749,7 @@ fn vjp_so3_jets_from_tangent<'py>(
                         let r = eval_poses[i].to_matrix();
                         let c = rot_cotangent_to_body(&r, &br[i * 9..(i + 1) * 9]);
                         if !all_finite(&c) {
-                            return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                            return Err(CoreLieError::NumericalOverflow);
                         }
                         c
                     }
@@ -791,12 +791,12 @@ fn vjp_so3_jets_from_tangent<'py>(
                 let jr = SO3::right_jacobian(&[d_chunk[0], d_chunk[1], d_chunk[2]])?;
                 let bar_delta = mat_transpose_mul_vec(&jr, bar_eta);
                 if !all_finite(&bar_delta) {
-                    return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                    return Err(CoreLieError::NumericalOverflow);
                 }
                 bar_delta_flat.extend_from_slice(&bar_delta);
             }
             if !all_finite(&bar_params) {
-                return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                return Err(CoreLieError::NumericalOverflow);
             }
             Ok((bar_delta_flat, bar_params))
         })
@@ -947,7 +947,7 @@ fn vjp_se3_jets_from_tangent<'py>(
                     bar_theta[2],
                 ];
                 if !all_finite(&pose_cot) {
-                    return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                    return Err(CoreLieError::NumericalOverflow);
                 }
                 let vel_cot = match bar_vel_owned.as_deref() {
                     Some(bv) => [
@@ -1008,12 +1008,12 @@ fn vjp_se3_jets_from_tangent<'py>(
                 ])?;
                 let bar_delta = mat_transpose_mul_vec(&jr, bar_eta);
                 if !all_finite(&bar_delta) {
-                    return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                    return Err(CoreLieError::NumericalOverflow);
                 }
                 bar_delta_flat.extend_from_slice(&bar_delta);
             }
             if !all_finite(&bar_params) {
-                return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                return Err(CoreLieError::NumericalOverflow);
             }
             Ok((bar_delta_flat, bar_params))
         })
@@ -1098,7 +1098,7 @@ fn jvp_so3_jets_from_tangent<'py>(
                     let jr = SO3::right_jacobian(&[d_chunk[0], d_chunk[1], d_chunk[2]])?;
                     d_eta[i] = mat_mul_vec(&jr, &[dd_chunk[0], dd_chunk[1], dd_chunk[2]]);
                     if !all_finite(&d_eta[i]) {
-                        return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                        return Err(CoreLieError::NumericalOverflow);
                     }
                 }
             }
@@ -1123,7 +1123,7 @@ fn jvp_so3_jets_from_tangent<'py>(
                 let rot_slot = &mut rot[i * 9..(i + 1) * 9];
                 rot_jvp_flat(&r, &tan.pose, rot_slot);
                 if !all_finite(rot_slot) {
-                    return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                    return Err(CoreLieError::NumericalOverflow);
                 }
                 vel.extend_from_slice(&tan.vel);
                 acc.extend_from_slice(&tan.acc);
@@ -1231,7 +1231,7 @@ fn jvp_se3_jets_from_tangent<'py>(
                         ],
                     );
                     if !all_finite(&d_eta[i]) {
-                        return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                        return Err(CoreLieError::NumericalOverflow);
                     }
                 }
             }
@@ -1261,7 +1261,7 @@ fn jvp_se3_jets_from_tangent<'py>(
                 rot_jvp_flat(&r_mat, &d_theta, rot_slot);
                 let dt = r_pose.act(&d_rho);
                 if !all_finite(rot_slot) || !all_finite(&dt) {
-                    return Err(CoreLieError::Basis(CoreBasisError::NumericalOverflow));
+                    return Err(CoreLieError::NumericalOverflow);
                 }
                 trans.extend_from_slice(&dt);
                 vel.extend_from_slice(&tan.vel);
