@@ -221,3 +221,137 @@ def test_jax_scaled_quats():
     for fn in (plus, local):
         grad = jax.jit(jax.grad(lambda z: fn(z).sum()))(b)
         check_scaled_quats(scales, np.asarray(plus(b)), np.asarray(grad))
+
+
+def weighted_rotations(dtype, width):
+    twists = extreme_twists(dtype)
+    twists[:, [3, 5]] = twists[:, [5, 3]]
+    rows = np.vstack(
+        (
+            twists,
+            np.array(
+                [[0.2, -0.1, 0.3, 1.0, 1.0, 0.0], [0.2, -0.1, 0.3, 0.3, -0.5, 0.7]],
+                dtype=dtype,
+            ),
+        )
+    )
+    seed = 4.0 if dtype == np.float64 else 16.0
+    w = rows[:, 3:].astype(np.float64)
+    t = np.hypot.reduce(w, axis=-1, keepdims=True)
+    axis = w / np.where(t == 0, 1, t)
+    expected = np.zeros_like(rows, dtype=np.float64)
+    expected[:, 3:] = -0.5 * seed * np.sin(t / 2) * axis
+    return rows[:, -width:].copy(), seed, expected[:, -width:]
+
+
+def check_weighted_ad(expected, grad, tangent, dtype):
+    tol = 3e-6 if dtype == np.float32 else 2e-14
+    np.testing.assert_allclose(grad, expected, rtol=tol, atol=tol)
+    np.testing.assert_allclose(tangent, expected.sum(-1), rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("width", [3, 6])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_torch_weighted_exp(width, dtype):
+    values, seed, expected = weighted_rotations(dtype, width)
+    x = torch.from_numpy(values).requires_grad_()
+    exp = lt.so3_exp if width == 3 else lt.se3_exp
+
+    def loss(z):
+        return seed * exp(z)[..., 0]
+
+    grad = torch.autograd.grad(loss(x).sum(), x)[0]
+    _, tangent = torch.func.jvp(loss, (x,), (torch.ones_like(x),))
+    check_weighted_ad(expected, grad.numpy(), tangent.detach().numpy(), dtype)
+
+
+def jax_weighted_derivatives(loss, x):
+    import jax
+    import jax.numpy as jnp
+
+    def derivatives(z):
+        return jax.grad(loss)(z), jax.jvp(loss, (z,), (jnp.ones_like(z),))[1]
+
+    batched = jax.vmap(derivatives)
+    for fn in (batched, jax.jit(batched)):
+        grad, tangent = fn(jnp.asarray(x))
+        yield np.asarray(grad), np.asarray(tangent)
+
+
+@pytest.mark.parametrize("width", [3, 6])
+def test_jax_weighted_exp(width):
+    import jax
+    import lieflow.jax as lj
+
+    dtype = np.float64 if jax.config.jax_enable_x64 else np.float32
+    values, seed, expected = weighted_rotations(dtype, width)
+    exp = lj.so3_exp if width == 3 else lj.se3_exp
+
+    def loss(z):
+        return seed * exp(z)[0]
+
+    for grad, tangent in jax_weighted_derivatives(loss, values):
+        check_weighted_ad(expected, grad, tangent, dtype)
+
+
+@pytest.mark.parametrize("angle", [0.0, 1e-12, 1e-7, 0.7, np.pi])
+def test_weighted_gradcheck(angle):
+    for width, exp in ((3, lt.so3_exp), (6, lt.se3_exp)):
+        x = torch.zeros((2, width), dtype=torch.double)
+        x[0, -1] = angle
+        x[1, -3:] = torch.tensor([1.0, 1.0, 0.0])
+        x.requires_grad_()
+        assert torch.autograd.gradcheck(
+            lambda z: 4 * exp(z), (x,), check_forward_ad=True
+        )
+        assert torch.autograd.gradgradcheck(lambda z: 4 * exp(z), (x,))
+
+
+@pytest.mark.parametrize("width", [3, 6])
+def test_torch_weighted_base(width):
+    scales, raw = scaled_quats(np.float64)
+    b = torch.from_numpy(raw).requires_grad_()
+
+    def loss(q):
+        if width == 3:
+            out = lt.so3_rplus(q, q.new_zeros(3))
+        else:
+            out = lt.se3_rplus(torch.cat((q, q.new_zeros((3, 3))), -1), q.new_zeros(6))
+        return 16 * out[:, 0]
+
+    grad = torch.autograd.grad(loss(b).sum(), b)[0]
+    _, tangent = torch.func.jvp(loss, (b,), (torch.ones_like(b),))
+    check_weighted_base(scales, raw, grad.numpy(), tangent.detach().numpy())
+
+
+def check_weighted_base(scales, raw, grad, tangent):
+    q = raw[1].astype(np.float64)
+    n = np.linalg.norm(q)
+    expected = 16 * (np.eye(4)[0] - q * q[0] / n**2) / n
+    tol = 3e-6 if raw.dtype == np.float32 else 2e-14
+    np.testing.assert_allclose(
+        grad * scales[:, None],
+        np.broadcast_to(expected, grad.shape),
+        rtol=tol,
+        atol=tol,
+    )
+    np.testing.assert_allclose(tangent * scales, expected.sum(), rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("width", [3, 6])
+def test_jax_weighted_base(width):
+    import jax
+    import jax.numpy as jnp
+    import lieflow.jax as lj
+
+    scales, raw = scaled_quats(np.float64 if jax.config.jax_enable_x64 else np.float32)
+
+    def loss(q):
+        if width == 3:
+            out = lj.so3_rplus(q, jnp.zeros(3, dtype=q.dtype))
+        else:
+            out = lj.se3_rplus(jnp.pad(q, (0, 3)), jnp.zeros(6, dtype=q.dtype))
+        return 16 * out[0]
+
+    for grad, tangent in jax_weighted_derivatives(loss, raw):
+        check_weighted_base(scales, raw, grad, tangent)

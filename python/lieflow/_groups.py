@@ -5,14 +5,16 @@ def dot(a, b):
     return (a * b).sum(-1, keepdims=True)
 
 
-def _scale(xp, x):
+def _stop(x):
     if hasattr(x, "detach"):
-        fixed = x.detach()
-    else:
-        from jax.lax import stop_gradient
+        return x.detach()
+    from jax.lax import stop_gradient
 
-        fixed = stop_gradient(x)
-    return xp.amax(xp.abs(fixed), -1, keepdims=True)
+    return stop_gradient(x)
+
+
+def _scale(xp, x):
+    return xp.amax(xp.abs(_stop(x)), -1, keepdims=True)
 
 
 def unit(xp, x):
@@ -54,7 +56,8 @@ def exp(xp, x, width):
     scaled = w / safe_scale
     length = xp.sqrt(xp.where(small, xp.ones_like(scale), dot(scaled, scaled)))
     axis = scaled / length
-    t = safe_scale * length
+    norm_secant = (scaled + _stop(scaled)) / (length + _stop(length))
+    t = _stop(safe_scale * length) + dot(w - _stop(w), norm_secant)
     sine, cosine = xp.sin(t / 2), xp.cos(t / 2)
     q = xp.concatenate(
         (xp.where(small, c, cosine), xp.where(small, s * local, sine * axis)), -1
