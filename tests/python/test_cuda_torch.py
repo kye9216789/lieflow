@@ -356,3 +356,21 @@ def test_opcheck():
         torch.ops.lieflow.vjp.default,
         (*args[:2], d.detach(), u.detach(), 3, 3, d.new_ones((2, 5, 34))),
     )
+
+
+@pytest.mark.parametrize("width", [3, 6])
+@pytest.mark.parametrize("mode", ["func", "dual"])
+def test_direct_jets_rejects_forward_ad(width, mode):
+    k, b, d, u = (t.cuda() for t in case(width))
+
+    def jets(x, y):
+        return torch.ops.lieflow.jets.default(k, b.unsqueeze(0), x, y, 3, 3)[0]
+
+    if mode == "func":
+        with pytest.raises(NotImplementedError, match="Forward-mode"):
+            torch.func.jvp(jets, (d, u), (torch.ones_like(d), torch.ones_like(u)))
+    else:
+        with torch.autograd.forward_ad.dual_level():
+            dual = torch.autograd.forward_ad.make_dual(u, torch.ones_like(u))
+            with pytest.raises(NotImplementedError, match="Forward-mode"):
+                jets(d, dual)

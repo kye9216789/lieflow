@@ -367,6 +367,15 @@ def _launch(k, b, d, u, p, order, bar=None):
     return (out, status) if bar is None else (gd, gu, status)
 
 
+def _reject_forward_ad(*tensors):
+    if any(
+        torch.autograd.forward_ad.unpack_dual(t).tangent is not None for t in tensors
+    ):
+        raise NotImplementedError(
+            "Forward-mode differentiation is not supported for CUDA jets"
+        )
+
+
 if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
 
     @torch.library.custom_op("lieflow::jets", mutates_args=(), device_types="cuda")
@@ -418,6 +427,18 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
         return None, None, gd, gu, None, None
 
     _jets.register_autograd(_backward, setup_context=_setup)
+    _jets_autograd = torch._library.autograd.make_autograd_impl(
+        torch.ops.lieflow.jets.default, _jets
+    )
+
+    def _guarded_jets_autograd(keyset, k, b, d, u, p, order):
+        _reject_forward_ad(k, b, d, u)
+        return _jets_autograd(keyset, k, b, d, u, p, order)
+
+    _cuda_dispatch = torch.library.Library("lieflow", "FRAGMENT")
+    _cuda_dispatch.impl(
+        "jets", _guarded_jets_autograd, "AutogradCUDA", with_keyset=True
+    )
 
 
 def _quat(r):
@@ -447,13 +468,8 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
         not isinstance(t, torch.Tensor) or t.device != d.device for t in (b, k, u)
     ):
         raise ValueError("All CUDA inputs must reside on the same device")
-    if d.is_cuda and any(
-        torch.autograd.forward_ad.unpack_dual(t).tangent is not None
-        for t in (d, u, k, b)
-    ):
-        raise NotImplementedError(
-            "Forward-mode differentiation is not supported for CUDA jets"
-        )
+    if d.is_cuda:
+        _reject_forward_ad(d, u, k, b)
     k, b, u = torch.as_tensor(k), torch.as_tensor(b), torch.as_tensor(u)
     if not single and u.ndim not in (1, 2):
         raise ValueError("Expected shared [M] or independent [B,M] queries")
