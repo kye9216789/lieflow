@@ -972,6 +972,72 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
         );
         assert_eq!(jac_t, [[[7.0; 6]; 6]; 4]);
 
+        for &batch_len in &[256usize, 257, 320] {
+            let batch_params: Vec<f64> = (0..batch_len)
+                .map(|i| (i as f64 + 0.5) / (batch_len as f64))
+                .collect();
+
+            let mut cots_r = vec![ok_cot_r; batch_len];
+            cots_r[batch_len - 1].vel[0] = f64::MAX;
+            let mut sentinel_ctrl_r = vec![[91.0; 3]; sp_r.num_control_poses()];
+            let mut sentinel_u_r = vec![91.0; batch_len];
+            assert_eq!(
+                sp_r.vjp_jets_batch_with_workspace_into(
+                    &batch_params,
+                    3,
+                    &cots_r,
+                    &mut sentinel_ctrl_r,
+                    &mut sentinel_u_r,
+                    &mut ws_r
+                ),
+                Err(LieError::Basis(BasisError::NumericalOverflow))
+            );
+            assert!(sentinel_ctrl_r.iter().all(|v| *v == [91.0; 3]));
+            assert!(sentinel_u_r.iter().all(|&v| v == 91.0));
+            assert_eq!(
+                sp_r.vjp_jets_batch_into(
+                    &batch_params,
+                    3,
+                    &cots_r,
+                    &mut sentinel_ctrl_r,
+                    &mut sentinel_u_r
+                ),
+                Err(LieError::Basis(BasisError::NumericalOverflow))
+            );
+            assert!(sentinel_ctrl_r.iter().all(|v| *v == [91.0; 3]));
+            assert!(sentinel_u_r.iter().all(|&v| v == 91.0));
+
+            let mut cots_t = vec![ok_cot_t; batch_len];
+            cots_t[batch_len - 1].vel[0] = f64::MAX;
+            let mut sentinel_ctrl_t = vec![[91.0; 6]; sp_t.num_control_poses()];
+            let mut sentinel_u_t = vec![91.0; batch_len];
+            assert_eq!(
+                sp_t.vjp_jets_batch_with_workspace_into(
+                    &batch_params,
+                    3,
+                    &cots_t,
+                    &mut sentinel_ctrl_t,
+                    &mut sentinel_u_t,
+                    &mut ws_t
+                ),
+                Err(LieError::Basis(BasisError::NumericalOverflow))
+            );
+            assert!(sentinel_ctrl_t.iter().all(|v| *v == [91.0; 6]));
+            assert!(sentinel_u_t.iter().all(|&v| v == 91.0));
+            assert_eq!(
+                sp_t.vjp_jets_batch_into(
+                    &batch_params,
+                    3,
+                    &cots_t,
+                    &mut sentinel_ctrl_t,
+                    &mut sentinel_u_t
+                ),
+                Err(LieError::Basis(BasisError::NumericalOverflow))
+            );
+            assert!(sentinel_ctrl_t.iter().all(|v| *v == [91.0; 6]));
+            assert!(sentinel_u_t.iter().all(|&v| v == 91.0));
+        }
+
         #[cfg(feature = "linalg")]
         {
             let dup_csr = CsrMatrix {
@@ -985,6 +1051,23 @@ fn adversarial_diff_zero_panic_and_clean_errors() {
                 csr_to_faer_csc(&dup_csr),
                 Err(LieError::Basis(BasisError::InvalidRange { .. }))
             ));
+
+            for &huge_ncols in &[
+                isize::MAX as usize,
+                (isize::MAX as usize) / std::mem::size_of::<usize>() + 1,
+            ] {
+                let huge_empty_csr = CsrMatrix {
+                    data: Vec::new(),
+                    indices: Vec::new(),
+                    indptr: vec![0],
+                    nrows: 0,
+                    ncols: huge_ncols,
+                };
+                assert!(matches!(
+                    csr_to_faer_csc(&huge_empty_csr),
+                    Err(LieError::Basis(BasisError::NumericalOverflow))
+                ));
+            }
         }
     });
 

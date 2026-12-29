@@ -470,4 +470,78 @@ fn phase3_diff_zero_allocations() {
             "diff degree {degree}: expected zero heap allocations, observed {allocs}"
         );
     }
+
+    let large_m = 320usize;
+    let large_params: Vec<f64> = (0..large_m)
+        .map(|i| i as f64 / (large_m - 1) as f64)
+        .collect();
+    let count = 8usize;
+    let r_poses: Vec<SO3> = (0..count)
+        .map(|i| {
+            let f = i as f64 * 0.2;
+            SO3::exp(&[0.25 * f.sin(), -0.3 * f.cos(), 0.2 * f]).unwrap()
+        })
+        .collect();
+    let t_poses: Vec<SE3> = r_poses
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            let f = i as f64 * 0.2;
+            SE3::from_rot_trans(r, [f, -0.4 * f, 0.25 * f]).unwrap()
+        })
+        .collect();
+    let so3_sp = SO3Spline::uniform_clamped(3, r_poses).unwrap();
+    let se3_sp = SE3Spline::uniform_clamped(3, t_poses).unwrap();
+    let mut ws_r = so3_sp.diff_workspace().unwrap();
+    let mut ws_t = se3_sp.diff_workspace().unwrap();
+    let cots_r = vec![
+        SO3JetCotangent {
+            pose: [0.3, -0.2, 0.1],
+            vel: [0.2, 0.4, -0.1],
+            acc: [-0.1, 0.2, 0.3],
+            jerk: [0.1, -0.3, 0.2],
+        };
+        large_m
+    ];
+    let cots_t = vec![
+        SE3JetCotangent {
+            pose: [0.3, -0.2, 0.1, 0.2, -0.1, 0.3],
+            vel: [0.2, 0.4, -0.1, -0.2, 0.1, 0.2],
+            acc: [-0.1, 0.2, 0.3, 0.1, 0.3, -0.2],
+            jerk: [0.1, -0.3, 0.2, 0.2, -0.2, 0.1],
+        };
+        large_m
+    ];
+    let mut out_ctrl_r = vec![[0.0; 3]; count];
+    let mut out_u_r = vec![0.0; large_m];
+    let mut out_ctrl_t = vec![[0.0; 6]; count];
+    let mut out_u_t = vec![0.0; large_m];
+
+    let large_allocs = count_allocations(|| {
+        so3_sp
+            .vjp_jets_batch_with_workspace_into(
+                &large_params,
+                3,
+                &cots_r,
+                &mut out_ctrl_r,
+                &mut out_u_r,
+                &mut ws_r,
+            )
+            .unwrap();
+        se3_sp
+            .vjp_jets_batch_with_workspace_into(
+                &large_params,
+                3,
+                &cots_t,
+                &mut out_ctrl_t,
+                &mut out_u_t,
+                &mut ws_t,
+            )
+            .unwrap();
+        black_box((&out_ctrl_r, &out_u_r, &out_ctrl_t, &out_u_t));
+    });
+    assert_eq!(
+        large_allocs, 0,
+        "diff large batch m={large_m}: expected zero heap allocations, observed {large_allocs}"
+    );
 }

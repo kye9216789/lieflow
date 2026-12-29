@@ -3,6 +3,14 @@ use rtgeomdl_basis::{BasisError, CsrMatrix};
 
 use crate::error::LieError;
 
+fn try_alloc_vec<T: Clone>(len: usize, val: T) -> Result<Vec<T>, LieError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| LieError::Basis(BasisError::NumericalOverflow))?;
+    v.resize(len, val);
+    Ok(v)
+}
+
 pub fn csr_to_faer_csc(csr: &CsrMatrix) -> Result<SparseColMat<usize, f64>, LieError> {
     let max_idx = isize::MAX as usize;
     let nnz = csr.data.len();
@@ -17,9 +25,9 @@ pub fn csr_to_faer_csc(csr: &CsrMatrix) -> Result<SparseColMat<usize, f64>, LieE
             .ok_or(LieError::Basis(BasisError::InvalidRange {
                 reason: "CSC column pointer length overflows usize",
             }))?;
-    let mut col_ptrs = vec![0usize; col_ptrs_len];
-    let mut row_indices = vec![0usize; nnz];
-    let mut values = vec![0.0_f64; nnz];
+    let mut col_ptrs = try_alloc_vec(col_ptrs_len, 0usize)?;
+    let mut row_indices = try_alloc_vec(nnz, 0usize)?;
+    let mut values = try_alloc_vec(nnz, 0.0_f64)?;
     csr.write_csc_into(&mut col_ptrs, &mut row_indices, &mut values)?;
 
     for col in 0..csr.ncols {

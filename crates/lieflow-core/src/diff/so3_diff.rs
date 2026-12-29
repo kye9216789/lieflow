@@ -656,7 +656,7 @@ impl SO3Spline {
             return Ok(());
         }
 
-        for (idx, (&u, cot)) in params.iter().zip(cotangents.iter()).enumerate() {
+        for (&u, cot) in params.iter().zip(cotangents.iter()) {
             let span = find_span_side(n, p, u, self.knots(), Side::Right)?;
             ws.prepare_cum(span, u, cum_order)?;
             let cum = ws.spline_ws.cum_slice(cum_order);
@@ -670,7 +670,7 @@ impl SO3Spline {
                 &mut ws.so3_tape,
                 Some(&mut ws.so3_jacs),
             )?;
-            let bar_u = so3_reverse_sweep(
+            let _ = so3_reverse_sweep(
                 self.relative_twists(),
                 p,
                 span,
@@ -688,9 +688,41 @@ impl SO3Spline {
                     return Err(LieError::Basis(BasisError::NumericalOverflow));
                 }
             }
-            bar_params_out[idx] = bar_u;
         }
+        if !ws.batch_bar_so3[..num_ctrl].iter().all(vec_all_finite) {
+            return Err(LieError::Basis(BasisError::NumericalOverflow));
+        }
+
         bar_ctrl_out[..num_ctrl].copy_from_slice(&ws.batch_bar_so3[..num_ctrl]);
+        for (dst, (&u, cot)) in bar_params_out[..m]
+            .iter_mut()
+            .zip(params.iter().zip(cotangents.iter()))
+        {
+            let span = find_span_side(n, p, u, self.knots(), Side::Right)?;
+            ws.prepare_cum(span, u, cum_order)?;
+            let cum = ws.spline_ws.cum_slice(cum_order);
+            let _ = so3_forward_tape(
+                self.control_poses(),
+                self.relative_twists(),
+                p,
+                span,
+                max_order,
+                cum,
+                &mut ws.so3_tape,
+                Some(&mut ws.so3_jacs),
+            )?;
+            *dst = so3_reverse_sweep(
+                self.relative_twists(),
+                p,
+                span,
+                max_order,
+                cum,
+                &ws.so3_tape,
+                &ws.so3_jacs,
+                cot,
+                &mut ws.bar_eta_so3,
+            )?;
+        }
         Ok(())
     }
 

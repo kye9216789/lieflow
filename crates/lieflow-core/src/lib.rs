@@ -8,12 +8,12 @@ pub(crate) mod lie;
 pub(crate) mod linalg;
 pub(crate) mod spline;
 
-#[cfg(feature = "diff")]
-pub use crate::diff::*;
 pub use crate::error::LieError;
 pub use crate::lie::se3::SE3;
 pub use crate::lie::so3::SO3;
 #[cfg(all(feature = "diff", feature = "linalg"))]
 pub use crate::linalg::csr_to_faer_csc;
 pub use crate::spline::{SE3Jet, SE3Spline, SO3Jet, SO3Spline, SplineWorkspace};
+#[cfg(feature = "diff")]
+pub use diff::{DiffWorkspace, SE3JetCotangent, SE3JetTangent, SO3JetCotangent, SO3JetTangent};
 pub use rtgeomdl_basis::{BasisError, CsrMatrix, Side};

@@ -669,7 +669,7 @@ impl SE3Spline {
             return Ok(());
         }
 
-        for (idx, (&u, cot)) in params.iter().zip(cotangents.iter()).enumerate() {
+        for (&u, cot) in params.iter().zip(cotangents.iter()) {
             let span = find_span_side(n, p, u, self.knots(), Side::Right)?;
             ws.prepare_cum(span, u, cum_order)?;
             let cum = ws.spline_ws.cum_slice(cum_order);
@@ -683,7 +683,7 @@ impl SE3Spline {
                 &mut ws.se3_tape,
                 Some(&mut ws.se3_jacs),
             )?;
-            let bar_u = se3_reverse_sweep(
+            let _ = se3_reverse_sweep(
                 self.relative_twists(),
                 p,
                 span,
@@ -701,9 +701,41 @@ impl SE3Spline {
                     return Err(LieError::Basis(BasisError::NumericalOverflow));
                 }
             }
-            bar_params_out[idx] = bar_u;
         }
+        if !ws.batch_bar_se3[..num_ctrl].iter().all(vec_all_finite) {
+            return Err(LieError::Basis(BasisError::NumericalOverflow));
+        }
+
         bar_ctrl_out[..num_ctrl].copy_from_slice(&ws.batch_bar_se3[..num_ctrl]);
+        for (dst, (&u, cot)) in bar_params_out[..m]
+            .iter_mut()
+            .zip(params.iter().zip(cotangents.iter()))
+        {
+            let span = find_span_side(n, p, u, self.knots(), Side::Right)?;
+            ws.prepare_cum(span, u, cum_order)?;
+            let cum = ws.spline_ws.cum_slice(cum_order);
+            let _ = se3_forward_tape(
+                self.control_poses(),
+                self.relative_twists(),
+                p,
+                span,
+                max_order,
+                cum,
+                &mut ws.se3_tape,
+                Some(&mut ws.se3_jacs),
+            )?;
+            *dst = se3_reverse_sweep(
+                self.relative_twists(),
+                p,
+                span,
+                max_order,
+                cum,
+                &ws.se3_tape,
+                &ws.se3_jacs,
+                cot,
+                &mut ws.bar_eta_se3,
+            )?;
+        }
         Ok(())
     }
 
