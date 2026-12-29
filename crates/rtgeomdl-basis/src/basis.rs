@@ -1601,13 +1601,45 @@ impl CsrMatrix {
         let required_indptr = self.nrows.checked_add(1).ok_or(BasisError::InvalidRange {
             reason: "CSR row pointer length overflows usize",
         })?;
+        let nnz = self.data.len();
+        if self.indices.len() != nnz {
+            return Err(BasisError::InvalidRange {
+                reason: "CSR data and indices length mismatch",
+            });
+        }
+        if self.indptr.len() != required_indptr {
+            return Err(BasisError::InvalidRange {
+                reason: "inconsistent CSR indptr length",
+            });
+        }
+        if self.indptr[0] != 0 {
+            return Err(BasisError::InvalidRange {
+                reason: "CSR indptr must start at 0",
+            });
+        }
+        if self.indptr.windows(2).any(|w| w[0] > w[1]) {
+            return Err(BasisError::InvalidRange {
+                reason: "CSR indptr must be non-decreasing",
+            });
+        }
+        if self.indptr[self.nrows] != nnz {
+            return Err(BasisError::InvalidRange {
+                reason: "CSR indptr end does not match nnz",
+            });
+        }
+        for &col in &self.indices {
+            if col >= self.ncols {
+                return Err(BasisError::InvalidRange {
+                    reason: "CSR column index out of bounds",
+                });
+            }
+        }
         if col_ptrs.len() < required_ptrs {
             return Err(BasisError::OutputBufferMismatch {
                 expected: required_ptrs,
                 actual: col_ptrs.len(),
             });
         }
-        let nnz = self.data.len();
         if row_indices.len() < nnz {
             return Err(BasisError::OutputBufferMismatch {
                 expected: nnz,
@@ -1619,18 +1651,6 @@ impl CsrMatrix {
                 expected: nnz,
                 actual: values.len(),
             });
-        }
-        if self.indptr.len() != required_indptr || self.indices.len() != nnz {
-            return Err(BasisError::InvalidRange {
-                reason: "inconsistent CSR matrix dimensions",
-            });
-        }
-        for &col in &self.indices {
-            if col >= self.ncols {
-                return Err(BasisError::InvalidRange {
-                    reason: "CSR column index out of bounds",
-                });
-            }
         }
 
         col_ptrs[..required_ptrs].fill(0);
@@ -2835,5 +2855,104 @@ mod tests {
             ));
         }));
         assert!(res.is_ok(), "unexpected panic on usize::MAX inputs");
+    }
+
+    #[test]
+    fn test_write_csc_into_malformed_csr_zero_panic_and_no_mutation() {
+        let cases = [
+            CsrMatrix {
+                data: vec![1.0],
+                indices: vec![0],
+                indptr: vec![0, usize::MAX],
+                nrows: 1,
+                ncols: 1,
+            },
+            CsrMatrix {
+                data: vec![1.0],
+                indices: vec![0],
+                indptr: vec![1, 1],
+                nrows: 1,
+                ncols: 1,
+            },
+            CsrMatrix {
+                data: vec![1.0, 2.0],
+                indices: vec![0, 1],
+                indptr: vec![0, 2, 1],
+                nrows: 2,
+                ncols: 2,
+            },
+            CsrMatrix {
+                data: vec![1.0, 2.0],
+                indices: vec![0, 1],
+                indptr: vec![0, 1, 1],
+                nrows: 2,
+                ncols: 2,
+            },
+            CsrMatrix {
+                data: vec![1.0],
+                indices: vec![2],
+                indptr: vec![0, 1],
+                nrows: 1,
+                ncols: 2,
+            },
+            CsrMatrix {
+                data: vec![1.0, 2.0],
+                indices: vec![0],
+                indptr: vec![0, 2],
+                nrows: 1,
+                ncols: 2,
+            },
+            CsrMatrix {
+                data: vec![1.0],
+                indices: vec![0],
+                indptr: vec![0, 1],
+                nrows: usize::MAX,
+                ncols: 1,
+            },
+            CsrMatrix {
+                data: vec![1.0],
+                indices: vec![0],
+                indptr: vec![0, 1],
+                nrows: 1,
+                ncols: usize::MAX,
+            },
+        ];
+
+        let res = std::panic::catch_unwind(|| {
+            for csr in &cases {
+                let mut col_ptrs = [99usize; 4];
+                let mut row_indices = [88usize; 4];
+                let mut values = [77.0_f64; 4];
+                assert!(matches!(
+                    csr.write_csc_into(&mut col_ptrs, &mut row_indices, &mut values),
+                    Err(BasisError::InvalidRange { .. })
+                ));
+                assert_eq!(col_ptrs, [99usize; 4]);
+                assert_eq!(row_indices, [88usize; 4]);
+                assert_eq!(values, [77.0_f64; 4]);
+            }
+
+            let valid = CsrMatrix {
+                data: vec![1.0, 2.0],
+                indices: vec![0, 1],
+                indptr: vec![0, 1, 2],
+                nrows: 2,
+                ncols: 2,
+            };
+            let mut small_ptrs = [99usize; 2];
+            let mut rows = [88usize; 2];
+            let mut vals = [77.0_f64; 2];
+            assert!(matches!(
+                valid.write_csc_into(&mut small_ptrs, &mut rows, &mut vals),
+                Err(BasisError::OutputBufferMismatch {
+                    expected: 3,
+                    actual: 2
+                })
+            ));
+            assert_eq!(small_ptrs, [99usize; 2]);
+            assert_eq!(rows, [88usize; 2]);
+            assert_eq!(vals, [77.0_f64; 2]);
+        });
+        assert!(res.is_ok(), "unexpected panic on malformed CsrMatrix");
     }
 }
