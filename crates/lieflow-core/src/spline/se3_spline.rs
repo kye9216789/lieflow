@@ -2,8 +2,10 @@
 use rayon::prelude::*;
 use rtgeomdl_basis::basis::{find_span_side, Side};
 use rtgeomdl_basis::knot::generate_uniform;
+use rtgeomdl_basis::BasisError;
 
 use crate::error::LieError;
+use crate::lie::mat::{vec3_all_finite, vec6_all_finite};
 use crate::lie::se3::SE3;
 #[cfg(feature = "parallel")]
 use crate::spline::cumulative::PARALLEL_BATCH_THRESHOLD;
@@ -96,12 +98,20 @@ impl SE3Spline {
         if degree == 0 {
             return Err(LieError::InvalidDegree { degree });
         }
-        if control_poses.len() <= degree {
+        let min_required = degree
+            .checked_add(1)
+            .ok_or(LieError::InvalidDegree { degree })?;
+        if control_poses.len() < min_required {
             return Err(LieError::InsufficientControlPoses {
-                min_required: degree + 1,
+                min_required,
                 actual: control_poses.len(),
             });
         }
+        let _ = control_poses
+            .len()
+            .checked_add(degree)
+            .and_then(|v| v.checked_add(1))
+            .ok_or(LieError::InvalidDegree { degree })?;
         let knots = generate_uniform(degree, control_poses.len())?;
         Self::new(degree, knots, control_poses)
     }
@@ -214,6 +224,15 @@ impl SE3Spline {
             }
         }
 
+        if !vec3_all_finite(&pose.translation())
+            || !pose.rotation().quaternion().iter().all(|x| x.is_finite())
+            || (max_order >= 1 && !vec6_all_finite(&xi))
+            || (max_order >= 2 && !vec6_all_finite(&dxi))
+            || (max_order >= 3 && !vec6_all_finite(&ddxi))
+        {
+            return Err(LieError::Basis(BasisError::NumericalOverflow));
+        }
+
         Ok(SE3Jet {
             pose,
             vel: xi,
@@ -284,6 +303,9 @@ impl SE3Spline {
         }
         if !ws.matches(self.degree, &self.knots) {
             return Err(LieError::InvalidKnotVector);
+        }
+        for &u in params {
+            validate_param_in_domain(u, self.domain)?;
         }
         for (&u, dst) in params.iter().zip(out.iter_mut()) {
             *dst = self.eval_jet_with_workspace(u, max_order, Side::Right, ws)?;

@@ -168,13 +168,17 @@ fn check_fd_and_order<const N: usize, F>(
     }
 }
 
-fn verify_so3_spline(
-    tag: &str,
-    sp: &SO3Spline,
-    d1_conv: &mut usize,
-    d2_conv: &mut usize,
-    d3_conv: &mut usize,
-) {
+#[derive(Default)]
+struct ConvCounts {
+    body_d1: usize,
+    body_d2: usize,
+    body_d3: usize,
+    spatial_d1: usize,
+    spatial_d2: usize,
+    spatial_d3: usize,
+}
+
+fn verify_so3_spline(tag: &str, sp: &SO3Spline, counts: &mut ConvCounts) {
     let knots = sp.knots();
     let p = sp.degree();
     let samples = interior_sample_points(knots, p, sp.num_control_poses());
@@ -212,7 +216,7 @@ fn verify_so3_spline(
                     (dp[2] - dm[2]) / (2.0 * h),
                 ]
             },
-            d1_conv,
+            &mut counts.body_d1,
         );
 
         check_fd_and_order(
@@ -229,7 +233,7 @@ fn verify_so3_spline(
                     (vp[2] - vm[2]) / (2.0 * h),
                 ]
             },
-            d2_conv,
+            &mut counts.body_d2,
         );
 
         check_fd_and_order(
@@ -246,13 +250,12 @@ fn verify_so3_spline(
                     (ap[2] - am[2]) / (2.0 * h),
                 ]
             },
-            d3_conv,
+            &mut counts.body_d3,
         );
 
         let sv = jet.spatial_vel();
         let sa = jet.spatial_acc();
         let sj = jet.spatial_jerk();
-        let mut dummy = 0;
         check_fd_and_order(
             &format!("{tag} SO3 spatial vel"),
             &sv,
@@ -269,7 +272,7 @@ fn verify_so3_spline(
                     (dp[2] - dm[2]) / (2.0 * h),
                 ]
             },
-            &mut dummy,
+            &mut counts.spatial_d1,
         );
         check_fd_and_order(
             &format!("{tag} SO3 spatial acc"),
@@ -285,7 +288,7 @@ fn verify_so3_spline(
                     (vp[2] - vm[2]) / (2.0 * h),
                 ]
             },
-            &mut dummy,
+            &mut counts.spatial_d2,
         );
         check_fd_and_order(
             &format!("{tag} SO3 spatial jerk"),
@@ -301,18 +304,12 @@ fn verify_so3_spline(
                     (ap[2] - am[2]) / (2.0 * h),
                 ]
             },
-            &mut dummy,
+            &mut counts.spatial_d3,
         );
     }
 }
 
-fn verify_se3_spline(
-    tag: &str,
-    sp: &SE3Spline,
-    d1_conv: &mut usize,
-    d2_conv: &mut usize,
-    d3_conv: &mut usize,
-) {
+fn verify_se3_spline(tag: &str, sp: &SE3Spline, counts: &mut ConvCounts) {
     let knots = sp.knots();
     let p = sp.degree();
     let samples = interior_sample_points(knots, p, sp.num_control_poses());
@@ -350,7 +347,7 @@ fn verify_se3_spline(
                 }
                 out
             },
-            d1_conv,
+            &mut counts.body_d1,
         );
 
         check_fd_and_order(
@@ -367,7 +364,7 @@ fn verify_se3_spline(
                 }
                 out
             },
-            d2_conv,
+            &mut counts.body_d2,
         );
 
         check_fd_and_order(
@@ -384,13 +381,12 @@ fn verify_se3_spline(
                 }
                 out
             },
-            d3_conv,
+            &mut counts.body_d3,
         );
 
         let sv = jet.spatial_vel();
         let sa = jet.spatial_acc();
         let sj = jet.spatial_jerk();
-        let mut dummy = 0;
         check_fd_and_order(
             &format!("{tag} SE3 spatial vel"),
             &sv,
@@ -407,7 +403,7 @@ fn verify_se3_spline(
                 }
                 out
             },
-            &mut dummy,
+            &mut counts.spatial_d1,
         );
         check_fd_and_order(
             &format!("{tag} SE3 spatial acc"),
@@ -423,7 +419,7 @@ fn verify_se3_spline(
                 }
                 out
             },
-            &mut dummy,
+            &mut counts.spatial_d2,
         );
         check_fd_and_order(
             &format!("{tag} SE3 spatial jerk"),
@@ -439,7 +435,7 @@ fn verify_se3_spline(
                 }
                 out
             },
-            &mut dummy,
+            &mut counts.spatial_d3,
         );
     }
 }
@@ -447,155 +443,235 @@ fn verify_se3_spline(
 #[test]
 fn so3_spline_derivatives_fd_and_o_h2_convergence() {
     let mut rng = Rng64(0x5035_011E);
-    let mut d1_conv = 0usize;
-    let mut d2_conv = 0usize;
-    let mut d3_conv = 0usize;
+    let mut counts = ConvCounts::default();
 
     for p in 1..=5 {
         let count = p + 5;
 
         let poses_clamped = make_so3_poses(&mut rng, count, 0.35, 1.4);
         let sp_clamped = SO3Spline::uniform_clamped(p, poses_clamped).unwrap();
-        verify_so3_spline(
-            &format!("clamped p={p}"),
-            &sp_clamped,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_so3_spline(&format!("clamped p={p}"), &sp_clamped, &mut counts);
 
         let poses_open = make_so3_poses(&mut rng, count, 0.35, 1.4);
         let sp_open = SO3Spline::uniform_open(p, poses_open, 0.4, -0.7).unwrap();
-        verify_so3_spline(
-            &format!("open p={p}"),
-            &sp_open,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_so3_spline(&format!("open p={p}"), &sp_open, &mut counts);
 
         let poses_nu = make_so3_poses(&mut rng, count, 0.35, 1.4);
         let knots_nu = make_nonuniform_knots(p, count);
         let sp_nu = SO3Spline::new(p, knots_nu, poses_nu).unwrap();
-        verify_so3_spline(
-            &format!("nonuniform p={p}"),
-            &sp_nu,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_so3_spline(&format!("nonuniform p={p}"), &sp_nu, &mut counts);
 
         let poses_small = make_so3_poses(&mut rng, count, 1e-6, 1e-4);
         let sp_small = SO3Spline::uniform_clamped(p, poses_small).unwrap();
-        verify_so3_spline(
-            &format!("small-angle p={p}"),
-            &sp_small,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_so3_spline(&format!("small-angle p={p}"), &sp_small, &mut counts);
 
         let poses_pi = make_so3_poses(&mut rng, count, PI - 0.15, PI - 0.02);
         let sp_pi = SO3Spline::uniform_clamped(p, poses_pi).unwrap();
-        verify_so3_spline(
-            &format!("near-pi p={p}"),
-            &sp_pi,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_so3_spline(&format!("near-pi p={p}"), &sp_pi, &mut counts);
     }
 
     assert!(
-        d1_conv >= MIN_CONVERGENCE_CHECKS,
-        "SO3 d1 O(h^2) count too low: {d1_conv}"
+        counts.body_d1 >= MIN_CONVERGENCE_CHECKS,
+        "SO3 body d1 O(h^2) count too low: {}",
+        counts.body_d1
     );
     assert!(
-        d2_conv >= MIN_CONVERGENCE_CHECKS,
-        "SO3 d2 O(h^2) count too low: {d2_conv}"
+        counts.body_d2 >= MIN_CONVERGENCE_CHECKS,
+        "SO3 body d2 O(h^2) count too low: {}",
+        counts.body_d2
     );
     assert!(
-        d3_conv >= MIN_CONVERGENCE_CHECKS,
-        "SO3 d3 O(h^2) count too low: {d3_conv}"
+        counts.body_d3 >= MIN_CONVERGENCE_CHECKS,
+        "SO3 body d3 O(h^2) count too low: {}",
+        counts.body_d3
     );
-    println!("SO3 spline O(h^2) verified counts: d1={d1_conv}, d2={d2_conv}, d3={d3_conv}");
+    assert!(
+        counts.spatial_d1 >= MIN_CONVERGENCE_CHECKS,
+        "SO3 spatial d1 O(h^2) count too low: {}",
+        counts.spatial_d1
+    );
+    assert!(
+        counts.spatial_d2 >= MIN_CONVERGENCE_CHECKS,
+        "SO3 spatial d2 O(h^2) count too low: {}",
+        counts.spatial_d2
+    );
+    assert!(
+        counts.spatial_d3 >= MIN_CONVERGENCE_CHECKS,
+        "SO3 spatial d3 O(h^2) count too low: {}",
+        counts.spatial_d3
+    );
+    println!(
+        "SO3 spline O(h^2) verified counts: body=({}, {}, {}), spatial=({}, {}, {})",
+        counts.body_d1,
+        counts.body_d2,
+        counts.body_d3,
+        counts.spatial_d1,
+        counts.spatial_d2,
+        counts.spatial_d3
+    );
 }
 
 #[test]
 fn se3_spline_derivatives_fd_and_o_h2_convergence() {
     let mut rng = Rng64(0x5E35_022F);
-    let mut d1_conv = 0usize;
-    let mut d2_conv = 0usize;
-    let mut d3_conv = 0usize;
+    let mut counts = ConvCounts::default();
 
     for p in 1..=5 {
         let count = p + 5;
 
         let poses_clamped = make_se3_poses(&mut rng, count, 0.35, 1.4);
         let sp_clamped = SE3Spline::uniform_clamped(p, poses_clamped).unwrap();
-        verify_se3_spline(
-            &format!("clamped p={p}"),
-            &sp_clamped,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_se3_spline(&format!("clamped p={p}"), &sp_clamped, &mut counts);
 
         let poses_open = make_se3_poses(&mut rng, count, 0.35, 1.4);
         let sp_open = SE3Spline::uniform_open(p, poses_open, 0.35, 2.0).unwrap();
-        verify_se3_spline(
-            &format!("open p={p}"),
-            &sp_open,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_se3_spline(&format!("open p={p}"), &sp_open, &mut counts);
 
         let poses_nu = make_se3_poses(&mut rng, count, 0.35, 1.4);
         let knots_nu = make_nonuniform_knots(p, count);
         let sp_nu = SE3Spline::new(p, knots_nu, poses_nu).unwrap();
-        verify_se3_spline(
-            &format!("nonuniform p={p}"),
-            &sp_nu,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_se3_spline(&format!("nonuniform p={p}"), &sp_nu, &mut counts);
 
         let poses_small = make_se3_poses(&mut rng, count, 1e-6, 1e-4);
         let sp_small = SE3Spline::uniform_clamped(p, poses_small).unwrap();
-        verify_se3_spline(
-            &format!("small-angle p={p}"),
-            &sp_small,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_se3_spline(&format!("small-angle p={p}"), &sp_small, &mut counts);
 
         let poses_pi = make_se3_poses(&mut rng, count, PI - 0.15, PI - 0.02);
         let sp_pi = SE3Spline::uniform_clamped(p, poses_pi).unwrap();
-        verify_se3_spline(
-            &format!("near-pi p={p}"),
-            &sp_pi,
-            &mut d1_conv,
-            &mut d2_conv,
-            &mut d3_conv,
-        );
+        verify_se3_spline(&format!("near-pi p={p}"), &sp_pi, &mut counts);
     }
 
     assert!(
-        d1_conv >= MIN_CONVERGENCE_CHECKS,
-        "SE3 d1 O(h^2) count too low: {d1_conv}"
+        counts.body_d1 >= MIN_CONVERGENCE_CHECKS,
+        "SE3 body d1 O(h^2) count too low: {}",
+        counts.body_d1
     );
     assert!(
-        d2_conv >= MIN_CONVERGENCE_CHECKS,
-        "SE3 d2 O(h^2) count too low: {d2_conv}"
+        counts.body_d2 >= MIN_CONVERGENCE_CHECKS,
+        "SE3 body d2 O(h^2) count too low: {}",
+        counts.body_d2
     );
     assert!(
-        d3_conv >= MIN_CONVERGENCE_CHECKS,
-        "SE3 d3 O(h^2) count too low: {d3_conv}"
+        counts.body_d3 >= MIN_CONVERGENCE_CHECKS,
+        "SE3 body d3 O(h^2) count too low: {}",
+        counts.body_d3
     );
-    println!("SE3 spline O(h^2) verified counts: d1={d1_conv}, d2={d2_conv}, d3={d3_conv}");
+    assert!(
+        counts.spatial_d1 >= MIN_CONVERGENCE_CHECKS,
+        "SE3 spatial d1 O(h^2) count too low: {}",
+        counts.spatial_d1
+    );
+    assert!(
+        counts.spatial_d2 >= MIN_CONVERGENCE_CHECKS,
+        "SE3 spatial d2 O(h^2) count too low: {}",
+        counts.spatial_d2
+    );
+    assert!(
+        counts.spatial_d3 >= MIN_CONVERGENCE_CHECKS,
+        "SE3 spatial d3 O(h^2) count too low: {}",
+        counts.spatial_d3
+    );
+    println!(
+        "SE3 spline O(h^2) verified counts: body=({}, {}, {}), spatial=({}, {}, {})",
+        counts.body_d1,
+        counts.body_d2,
+        counts.body_d3,
+        counts.spatial_d1,
+        counts.spatial_d2,
+        counts.spatial_d3
+    );
+}
+
+#[test]
+fn high_degree_above_stack_limit_central_fd_verification() {
+    let mut rng = Rng64(0x1818_CAFE);
+    let p = 18;
+    let count = p + 3;
+
+    let r_poses = make_so3_poses(&mut rng, count, 0.35, 0.95);
+    let so3_sp = SO3Spline::uniform_clamped(p, r_poses).unwrap();
+    let mut so3_counts = ConvCounts::default();
+    verify_so3_spline("high-deg p=18", &so3_sp, &mut so3_counts);
+    assert!(
+        so3_counts.body_d1 >= 4,
+        "p=18 SO3 body_d1={}",
+        so3_counts.body_d1
+    );
+    assert!(
+        so3_counts.body_d2 >= 4,
+        "p=18 SO3 body_d2={}",
+        so3_counts.body_d2
+    );
+    assert!(
+        so3_counts.body_d3 >= 4,
+        "p=18 SO3 body_d3={}",
+        so3_counts.body_d3
+    );
+    assert!(
+        so3_counts.spatial_d1 >= 4,
+        "p=18 SO3 spatial_d1={}",
+        so3_counts.spatial_d1
+    );
+    assert!(
+        so3_counts.spatial_d2 >= 4,
+        "p=18 SO3 spatial_d2={}",
+        so3_counts.spatial_d2
+    );
+    assert!(
+        so3_counts.spatial_d3 >= 4,
+        "p=18 SO3 spatial_d3={}",
+        so3_counts.spatial_d3
+    );
+
+    let t_poses = make_se3_poses(&mut rng, count, 0.35, 0.95);
+    let se3_sp = SE3Spline::uniform_clamped(p, t_poses).unwrap();
+    let mut se3_counts = ConvCounts::default();
+    verify_se3_spline("high-deg p=18", &se3_sp, &mut se3_counts);
+    assert!(
+        se3_counts.body_d1 >= 4,
+        "p=18 SE3 body_d1={}",
+        se3_counts.body_d1
+    );
+    assert!(
+        se3_counts.body_d2 >= 4,
+        "p=18 SE3 body_d2={}",
+        se3_counts.body_d2
+    );
+    assert!(
+        se3_counts.body_d3 >= 4,
+        "p=18 SE3 body_d3={}",
+        se3_counts.body_d3
+    );
+    assert!(
+        se3_counts.spatial_d1 >= 4,
+        "p=18 SE3 spatial_d1={}",
+        se3_counts.spatial_d1
+    );
+    assert!(
+        se3_counts.spatial_d2 >= 4,
+        "p=18 SE3 spatial_d2={}",
+        se3_counts.spatial_d2
+    );
+    assert!(
+        se3_counts.spatial_d3 >= 4,
+        "p=18 SE3 spatial_d3={}",
+        se3_counts.spatial_d3
+    );
+    println!(
+        "High-degree p=18 O(h^2) verified counts: SO3 body=({}, {}, {}) spatial=({}, {}, {}); SE3 body=({}, {}, {}) spatial=({}, {}, {})",
+        so3_counts.body_d1,
+        so3_counts.body_d2,
+        so3_counts.body_d3,
+        so3_counts.spatial_d1,
+        so3_counts.spatial_d2,
+        so3_counts.spatial_d3,
+        se3_counts.body_d1,
+        se3_counts.body_d2,
+        se3_counts.body_d3,
+        se3_counts.spatial_d1,
+        se3_counts.spatial_d2,
+        se3_counts.spatial_d3
+    );
 }
 
 #[cfg(feature = "parallel")]

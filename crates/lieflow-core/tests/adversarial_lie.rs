@@ -428,6 +428,186 @@ fn adversarial_spline_zero_panic_and_clean_errors() {
                 actual: 1
             })
         );
+
+        assert_eq!(
+            SO3Spline::new(usize::MAX, vec![0.0, 1.0], vec![SO3::identity(); 4]),
+            Err(LieError::InvalidDegree { degree: usize::MAX })
+        );
+        assert_eq!(
+            SO3Spline::uniform_clamped(usize::MAX, vec![SO3::identity(); 4]),
+            Err(LieError::InvalidDegree { degree: usize::MAX })
+        );
+        assert_eq!(
+            SO3Spline::uniform_open(usize::MAX, vec![SO3::identity(); 4], 1.0, 0.0),
+            Err(LieError::InvalidDegree { degree: usize::MAX })
+        );
+        assert_eq!(
+            SE3Spline::new(usize::MAX, vec![0.0, 1.0], vec![SE3::identity(); 4]),
+            Err(LieError::InvalidDegree { degree: usize::MAX })
+        );
+        assert_eq!(
+            SE3Spline::uniform_clamped(usize::MAX, vec![SE3::identity(); 4]),
+            Err(LieError::InvalidDegree { degree: usize::MAX })
+        );
+        assert_eq!(
+            SE3Spline::uniform_open(usize::MAX, vec![SE3::identity(); 4], 1.0, 0.0),
+            Err(LieError::InvalidDegree { degree: usize::MAX })
+        );
+
+        assert_eq!(
+            SO3Spline::uniform_open(1, vec![SO3::identity(); 6], 1.6e-7, 1.7e9),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SE3Spline::uniform_open(1, vec![SE3::identity(); 6], 1.6e-7, 1.7e9),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SO3Spline::uniform_open(3, vec![SO3::identity(); 8], 0.75, 1e16),
+            Err(LieError::InvalidKnotVector)
+        );
+        assert_eq!(
+            SE3Spline::uniform_open(3, vec![SE3::identity(); 8], 0.75, 1e16),
+            Err(LieError::InvalidKnotVector)
+        );
+
+        let noncommuting_r = vec![
+            SO3::identity(),
+            SO3::exp(&[2.4, 0.0, 0.0]).unwrap(),
+            SO3::exp(&[0.0, 2.4, 0.0]).unwrap(),
+            SO3::exp(&[0.0, 0.0, 2.4]).unwrap(),
+            SO3::exp(&[-2.4, 0.0, 0.0]).unwrap(),
+            SO3::exp(&[0.0, -2.4, 0.0]).unwrap(),
+        ];
+        let sp_r_overflow = SO3Spline::uniform_open(3, noncommuting_r, 3e-103, 0.0).unwrap();
+        let mut ws_r_ov = sp_r_overflow.workspace().unwrap();
+        assert_eq!(
+            sp_r_overflow.eval_jet(1.5e-103, 3),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+        assert_eq!(
+            sp_r_overflow.eval_jet_with_workspace(1.5e-103, 3, Side::Right, &mut ws_r_ov),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+
+        let poses_1e250 = vec![
+            SE3::from_rot_trans(SO3::identity(), [0.0, 0.0, 0.0]).unwrap(),
+            SE3::from_rot_trans(SO3::exp(&[0.5, 0.0, 0.0]).unwrap(), [1e250, 0.0, 0.0]).unwrap(),
+            SE3::from_rot_trans(SO3::exp(&[0.0, 0.6, 0.0]).unwrap(), [0.0, 1e250, 0.0]).unwrap(),
+            SE3::from_rot_trans(SO3::exp(&[0.0, 0.0, 0.7]).unwrap(), [0.0, 0.0, 1e250]).unwrap(),
+            SE3::from_rot_trans(SO3::exp(&[0.4, -0.5, 0.2]).unwrap(), [1e250, 1e250, 0.0]).unwrap(),
+            SE3::from_rot_trans(SO3::exp(&[-0.3, 0.4, 0.6]).unwrap(), [0.0, 1e250, 1e250]).unwrap(),
+        ];
+        let sp_t_250 = SE3Spline::uniform_open(3, poses_1e250, 1e-25, 0.0).unwrap();
+        let mut ws_t_250 = sp_t_250.workspace().unwrap();
+        assert_eq!(
+            sp_t_250.eval_jet(0.5e-25, 3),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+        assert_eq!(
+            sp_t_250.eval_jet_with_workspace(0.5e-25, 3, Side::Right, &mut ws_t_250),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+
+        let rot_z90 = SO3::exp(&[0.0, 0.0, 0.5 * PI]).unwrap();
+        let poses_1p6e308 = vec![
+            SE3::from_rot_trans(SO3::identity(), [1.6e308, 0.0, 0.0]).unwrap(),
+            SE3::from_rot_trans(rot_z90, [1.6e308, 1.6e308, 0.0]).unwrap(),
+            SE3::from_rot_trans(rot_z90, [1.6e308, 1.6e308, 0.0]).unwrap(),
+            SE3::from_rot_trans(rot_z90, [1.6e308, 1.6e308, 0.0]).unwrap(),
+        ];
+        let sp_t_308 = SE3Spline::uniform_clamped(3, poses_1p6e308).unwrap();
+        let mut ws_t_308 = sp_t_308.workspace().unwrap();
+        assert_eq!(
+            sp_t_308.eval_jet(0.2, 0),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+        assert_eq!(
+            sp_t_308.eval_jet_with_workspace(0.2, 0, Side::Right, &mut ws_t_308),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+
+        let poses_lin_308 = vec![
+            SE3::from_rot_trans(SO3::identity(), [0.0, 0.0, 0.0]).unwrap(),
+            SE3::from_rot_trans(SO3::identity(), [1e308, 0.0, 0.0]).unwrap(),
+        ];
+        let sp_lin_308 = SE3Spline::uniform_open(1, poses_lin_308, 0.1, 0.0).unwrap();
+        let mut ws_lin_308 = sp_lin_308.workspace().unwrap();
+        assert_eq!(
+            sp_lin_308.eval_jet(0.0, 1),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+        assert_eq!(
+            sp_lin_308.eval_jet_with_workspace(0.0, 1, Side::Right, &mut ws_lin_308),
+            Err(LieError::Basis(BasisError::NumericalOverflow))
+        );
+
+        let same_deg_diff_knots_r =
+            SO3Spline::uniform_open(3, sp_r.control_poses().to_vec(), 0.25, 0.0).unwrap();
+        let mut ws_same_deg_r = same_deg_diff_knots_r.workspace().unwrap();
+        assert_eq!(
+            sp_r.eval_jet_with_workspace(0.5, 2, Side::Right, &mut ws_same_deg_r),
+            Err(LieError::InvalidKnotVector)
+        );
+        let same_deg_diff_knots_t =
+            SE3Spline::uniform_open(3, sp_t.control_poses().to_vec(), 0.25, 0.0).unwrap();
+        let mut ws_same_deg_t = same_deg_diff_knots_t.workspace().unwrap();
+        assert_eq!(
+            sp_t.eval_jet_with_workspace(0.5, 2, Side::Right, &mut ws_same_deg_t),
+            Err(LieError::InvalidKnotVector)
+        );
+
+        let sentinel_r = SO3Jet {
+            pose: SO3::exp(&[0.9, -0.4, 0.2]).unwrap(),
+            vel: [1.0, 2.0, 3.0],
+            acc: [4.0, 5.0, 6.0],
+            jerk: [7.0, 8.0, 9.0],
+        };
+        let mut out_atomic_r = [sentinel_r; 4];
+        assert!(matches!(
+            sp_r.eval_jets_batch_with_workspace_into(
+                &[0.1, 0.3, 0.5, 1.5],
+                3,
+                &mut out_atomic_r,
+                &mut ws_r
+            ),
+            Err(LieError::ParameterOutOfRange { .. })
+        ));
+        assert_eq!(out_atomic_r, [sentinel_r; 4]);
+
+        let sentinel_t = SE3Jet {
+            pose: SE3::exp(&[1.0, -2.0, 3.0, 0.2, -0.3, 0.4]).unwrap(),
+            vel: [1.0; 6],
+            acc: [2.0; 6],
+            jerk: [3.0; 6],
+        };
+        let mut out_atomic_t = [sentinel_t; 4];
+        assert!(matches!(
+            sp_t.eval_jets_batch_with_workspace_into(
+                &[0.1, 0.3, 0.5, f64::NAN],
+                3,
+                &mut out_atomic_t,
+                &mut ws_t
+            ),
+            Err(LieError::ParameterOutOfRange { .. })
+        ));
+        assert_eq!(out_atomic_t, [sentinel_t; 4]);
+
+        let mut big_params: Vec<f64> = (0..300).map(|i| i as f64 / 299.0).collect();
+        big_params[295] = 1.5;
+        let mut big_out_r = vec![sentinel_r; 300];
+        assert!(matches!(
+            sp_r.eval_jets_batch_into(&big_params, 3, &mut big_out_r),
+            Err(LieError::ParameterOutOfRange { .. })
+        ));
+        assert!(big_out_r.iter().all(|j| *j == sentinel_r));
+
+        let mut big_out_t = vec![sentinel_t; 300];
+        assert!(matches!(
+            sp_t.eval_jets_batch_into(&big_params, 3, &mut big_out_t),
+            Err(LieError::ParameterOutOfRange { .. })
+        ));
+        assert!(big_out_t.iter().all(|j| *j == sentinel_t));
     });
 
     assert!(

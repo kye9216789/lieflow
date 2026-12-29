@@ -684,6 +684,70 @@ fn spatial_derivatives_and_time_reparameterization_chain_rule() {
 }
 
 #[test]
+fn clustered_knots_cubic_telescoping_jerk_accuracy() {
+    for &h in &[1e-8_f64, 1e-10_f64] {
+        let b = 1.0 + h;
+        let knots = vec![
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            b,
+            1.0 + 2.0 * h,
+            1.0 + 3.0 * h,
+            2.0,
+            2.0,
+            2.0,
+            2.0,
+        ];
+        let xs = [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let poses: Vec<SE3> = xs
+            .iter()
+            .map(|&x| SE3::from_rot_trans(SO3::identity(), [x, 0.0, 0.0]).unwrap())
+            .collect();
+        let sp = SE3Spline::new(3, knots, poses).unwrap();
+        let mut ws = sp.workspace().unwrap();
+        let u = 1.0 + 0.5 * h;
+
+        let denom = (b - 1.0) * b * b;
+        let du = b - u;
+        let exact_pos = 1.0 - (du * du * du) / denom;
+        let exact_vel = (3.0 * du * du) / denom;
+        let exact_acc = (-6.0 * du) / denom;
+        let exact_jerk = 6.0 / denom;
+
+        let j_stack = sp.eval_jet(u, 3).unwrap();
+        let j_ws = sp
+            .eval_jet_with_workspace(u, 3, Side::Right, &mut ws)
+            .unwrap();
+        assert_eq!(j_stack, j_ws);
+
+        assert!((j_stack.pose.translation()[0] - exact_pos).abs() <= 64.0 * EPS);
+        assert!(
+            (j_stack.vel[0] - exact_vel).abs() <= 64.0 * EPS * exact_vel.abs().max(1.0),
+            "h={h:e}: vel={} exact={exact_vel}",
+            j_stack.vel[0]
+        );
+        assert!(
+            (j_stack.acc[0] - exact_acc).abs() <= 64.0 * EPS * exact_acc.abs().max(1.0),
+            "h={h:e}: acc={} exact={exact_acc}",
+            j_stack.acc[0]
+        );
+        let jerk_rel_err = (j_stack.jerk[0] - exact_jerk).abs() / exact_jerk.abs().max(1.0);
+        println!(
+            "clustered cubic h={h:e}: got_jerk={:.12e} exact_jerk={:.12e} rel_err={jerk_rel_err:e}",
+            j_stack.jerk[0], exact_jerk
+        );
+        assert!(
+            jerk_rel_err <= 64.0 * EPS,
+            "h={h:e}: jerk={} exact={exact_jerk} rel_err={jerk_rel_err:e}",
+            j_stack.jerk[0]
+        );
+    }
+}
+
+#[test]
 fn high_degree_above_stack_limit_matches_workspace() {
     let p = 18;
     let count = p + 3;
