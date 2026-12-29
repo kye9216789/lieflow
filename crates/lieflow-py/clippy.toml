@@ -1,0 +1,8 @@
+disallowed-methods = [
+    { path = "numpy::PyArrayMethods::as_slice", reason = "Use guarded convert::as_c_slice_* after verifying C-contiguity" },
+    { path = "numpy::PyArrayMethods::as_slice_mut", reason = "Use guarded convert::as_c_slice_mut_* after verifying C-contiguity" },
+    { path = "numpy::PyArrayMethods::to_vec", reason = "Use guarded convert::as_c_slice_* after verifying C-contiguity" },
+    { path = "numpy::PyReadonlyArray::as_slice", reason = "Use guarded convert::as_c_slice_* after verifying C-contiguity" },
+    { path = "numpy::PyReadwriteArray::as_slice_mut", reason = "Use guarded convert::as_c_slice_mut_* after verifying C-contiguity" },
+    { path = "numpy::PyUntypedArrayMethods::is_contiguous", reason = "Use is_c_contiguous() to reject Fortran-ordered buffers" },
+]

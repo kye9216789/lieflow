@@ -1,0 +1,161 @@
+from typing import Optional
+import numpy as np
+from numpy.typing import NDArray
+
+class LieError(ValueError): ...
+class DomainError(LieError): ...
+class SingularityError(LieError): ...
+class NumericalOverflowError(LieError): ...
+class BasisError(LieError): ...
+
+def so3_exp(omega: NDArray[np.float64]) -> NDArray[np.float64]: ...
+def so3_log(q: NDArray[np.float64]) -> NDArray[np.float64]: ...
+def so3_to_matrix(q: NDArray[np.float64]) -> NDArray[np.float64]: ...
+def so3_rplus(q: NDArray[np.float64], delta: NDArray[np.float64]) -> NDArray[np.float64]: ...
+
+def se3_exp(xi: NDArray[np.float64]) -> NDArray[np.float64]: ...
+def se3_log(qt: NDArray[np.float64]) -> NDArray[np.float64]: ...
+def se3_to_matrix(qt: NDArray[np.float64]) -> NDArray[np.float64]: ...
+def se3_rplus(qt: NDArray[np.float64], delta: NDArray[np.float64]) -> NDArray[np.float64]: ...
+
+def uniform_clamped_knots(degree: int, num_ctrl: int) -> NDArray[np.float64]: ...
+def uniform_open_knots(
+    degree: int,
+    num_ctrl: int,
+    dt: float = 1.0,
+    t0: float = 0.0,
+) -> NDArray[np.float64]: ...
+
+def eval_so3_jets(
+    degree: int,
+    knots: NDArray[np.float64],
+    ctrl_q: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]: ...
+
+def eval_se3_jets(
+    degree: int,
+    knots: NDArray[np.float64],
+    ctrl_qt: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]: ...
+
+def eval_so3_jets_from_tangent(
+    degree: int,
+    knots: NDArray[np.float64],
+    base_ctrl_q: NDArray[np.float64],
+    delta_ctrl: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]: ...
+
+def eval_se3_jets_from_tangent(
+    degree: int,
+    knots: NDArray[np.float64],
+    base_ctrl_qt: NDArray[np.float64],
+    delta_ctrl: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]: ...
+
+def vjp_so3_jets_from_tangent(
+    degree: int,
+    knots: NDArray[np.float64],
+    base_ctrl_q: NDArray[np.float64],
+    delta_ctrl: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+    bar_rot: Optional[NDArray[np.float64]] = None,
+    bar_vel: Optional[NDArray[np.float64]] = None,
+    bar_acc: Optional[NDArray[np.float64]] = None,
+    bar_jerk: Optional[NDArray[np.float64]] = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+def vjp_se3_jets_from_tangent(
+    degree: int,
+    knots: NDArray[np.float64],
+    base_ctrl_qt: NDArray[np.float64],
+    delta_ctrl: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+    bar_rot: Optional[NDArray[np.float64]] = None,
+    bar_trans: Optional[NDArray[np.float64]] = None,
+    bar_vel: Optional[NDArray[np.float64]] = None,
+    bar_acc: Optional[NDArray[np.float64]] = None,
+    bar_jerk: Optional[NDArray[np.float64]] = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+def jvp_so3_jets_from_tangent(
+    degree: int,
+    knots: NDArray[np.float64],
+    base_ctrl_q: NDArray[np.float64],
+    delta_ctrl: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+    d_delta_ctrl: Optional[NDArray[np.float64]] = None,
+    d_params: Optional[NDArray[np.float64]] = None,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]: ...
+
+def jvp_se3_jets_from_tangent(
+    degree: int,
+    knots: NDArray[np.float64],
+    base_ctrl_qt: NDArray[np.float64],
+    delta_ctrl: NDArray[np.float64],
+    params: NDArray[np.float64],
+    max_order: int,
+    d_delta_ctrl: Optional[NDArray[np.float64]] = None,
+    d_params: Optional[NDArray[np.float64]] = None,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]: ...
+
+def so3_jet_jacobian_csr(
+    degree: int,
+    knots: NDArray[np.float64],
+    ctrl_q: NDArray[np.float64],
+    params: NDArray[np.float64],
+    order: int,
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]: ...
+
+def se3_jet_jacobian_csr(
+    degree: int,
+    knots: NDArray[np.float64],
+    ctrl_qt: NDArray[np.float64],
+    params: NDArray[np.float64],
+    order: int,
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]: ...

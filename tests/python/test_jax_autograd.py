@@ -1,0 +1,222 @@
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import lieflow
+from lieflow.jax import chronopath_se3_jets, eval_se3_jets, eval_so3_jets
+
+
+def _build_knots(kind: str, degree: int, num_ctrl: int) -> np.ndarray:
+    if kind == "clamped":
+        return lieflow.uniform_clamped_knots(degree, num_ctrl)
+    if kind == "open":
+        return lieflow.uniform_open_knots(degree, num_ctrl, dt=0.45, t0=-0.5)
+    num_interior = num_ctrl - degree - 1
+    interior = np.cumsum(np.linspace(0.17, 0.31, num_interior))
+    interior = interior / (interior[-1] + 0.23)
+    return np.concatenate(
+        [
+            np.zeros(degree + 1, dtype=np.float64),
+            interior,
+            np.ones(degree + 1, dtype=np.float64),
+        ]
+    )
+
+
+def _central_fd_grad_so3(degree, knots_np, base_np, delta_np, params_np, weights):
+    h = 1e-6
+
+    def scalar_loss(d_np, u_np):
+        outs = lieflow.eval_so3_jets_from_tangent(degree, knots_np, base_np, d_np, u_np, 3)
+        return float(sum(np.sum(o * w) for o, w in zip(outs, weights)))
+
+    g_delta = np.zeros_like(delta_np, dtype=np.float64)
+    for idx in np.ndindex(delta_np.shape):
+        dp = delta_np.copy()
+        dm = delta_np.copy()
+        dp[idx] += h
+        dm[idx] -= h
+        g_delta[idx] = (scalar_loss(dp, params_np) - scalar_loss(dm, params_np)) / (2.0 * h)
+
+    g_params = np.zeros_like(params_np, dtype=np.float64)
+    for i in range(len(params_np)):
+        up = params_np.copy()
+        um = params_np.copy()
+        up[i] += h
+        um[i] -= h
+        g_params[i] = (scalar_loss(delta_np, up) - scalar_loss(delta_np, um)) / (2.0 * h)
+
+    return g_delta, g_params
+
+
+def _central_fd_grad_se3(degree, knots_np, base_np, delta_np, params_np, weights):
+    h = 1e-6
+
+    def scalar_loss(d_np, u_np):
+        outs = lieflow.eval_se3_jets_from_tangent(degree, knots_np, base_np, d_np, u_np, 3)
+        return float(sum(np.sum(o * w) for o, w in zip(outs, weights)))
+
+    g_delta = np.zeros_like(delta_np, dtype=np.float64)
+    for idx in np.ndindex(delta_np.shape):
+        dp = delta_np.copy()
+        dm = delta_np.copy()
+        dp[idx] += h
+        dm[idx] -= h
+        g_delta[idx] = (scalar_loss(dp, params_np) - scalar_loss(dm, params_np)) / (2.0 * h)
+
+    g_params = np.zeros_like(params_np, dtype=np.float64)
+    for i in range(len(params_np)):
+        up = params_np.copy()
+        um = params_np.copy()
+        up[i] += h
+        um[i] -= h
+        g_params[i] = (scalar_loss(delta_np, up) - scalar_loss(delta_np, um)) / (2.0 * h)
+
+    return g_delta, g_params
+
+
+@pytest.mark.parametrize("degree", [2, 3, 4])
+@pytest.mark.parametrize("knot_kind", ["clamped", "open", "non_uniform"])
+def test_jax_so3_jit_value_and_grad_vs_fd(degree, knot_kind):
+    x64 = bool(jax.config.jax_enable_x64)
+    expected_dtype = jnp.float64 if x64 else jnp.float32
+    atol = 1e-7 if x64 else 1e-4
+    rtol = 1e-6 if x64 else 1e-4
+
+    rng = np.random.default_rng(5000 + degree * 17 + len(knot_kind))
+    num_ctrl = degree + 4
+    knots_np = _build_knots(knot_kind, degree, num_ctrl)
+    base_np = lieflow.so3_exp(rng.uniform(-0.6, 0.6, size=(num_ctrl, 3)))
+    delta_np = rng.uniform(-0.35, 0.35, size=(num_ctrl, 3))
+    lo, hi = float(knots_np[degree]), float(knots_np[num_ctrl])
+    params_np = np.linspace(lo + 0.08 * (hi - lo), hi - 0.08 * (hi - lo), 4, dtype=np.float64)
+
+    weights_np = [
+        rng.uniform(-1.0, 1.0, size=(4, 3, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 3)),
+    ]
+
+    knots_j = jnp.asarray(knots_np, dtype=expected_dtype)
+    base_j = jnp.asarray(base_np, dtype=expected_dtype)
+    delta_j = jnp.asarray(delta_np, dtype=expected_dtype)
+    params_j = jnp.asarray(params_np, dtype=expected_dtype)
+    weights_j = [jnp.asarray(w, dtype=expected_dtype) for w in weights_np]
+
+    def loss_fn(d, u):
+        outs = eval_so3_jets(degree, knots_j, base_j, d, u, max_order=3)
+        return sum(jnp.sum(o * w) for o, w in zip(outs, weights_j))
+
+    val, (g_delta, g_params) = jax.jit(jax.value_and_grad(loss_fn, argnums=(0, 1)))(
+        delta_j, params_j
+    )
+    assert val.dtype == expected_dtype
+    assert g_delta.dtype == expected_dtype
+    assert g_params.dtype == expected_dtype
+    assert np.all(np.isfinite(np.asarray(g_delta)))
+    assert np.all(np.isfinite(np.asarray(g_params)))
+
+    fd_delta, fd_params = _central_fd_grad_so3(
+        degree, knots_np, base_np, delta_np, params_np, weights_np
+    )
+    np.testing.assert_allclose(np.asarray(g_delta, dtype=np.float64), fd_delta, atol=atol, rtol=rtol)
+    np.testing.assert_allclose(np.asarray(g_params, dtype=np.float64), fd_params, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("degree", [2, 3, 4])
+@pytest.mark.parametrize("knot_kind", ["clamped", "open", "non_uniform"])
+def test_jax_se3_jit_value_and_grad_vs_fd(degree, knot_kind):
+    x64 = bool(jax.config.jax_enable_x64)
+    expected_dtype = jnp.float64 if x64 else jnp.float32
+    atol = 1e-7 if x64 else 1e-4
+    rtol = 1e-6 if x64 else 1e-4
+
+    rng = np.random.default_rng(6000 + degree * 19 + len(knot_kind))
+    num_ctrl = degree + 4
+    knots_np = _build_knots(knot_kind, degree, num_ctrl)
+    base_np = lieflow.se3_exp(rng.uniform(-0.5, 0.5, size=(num_ctrl, 6)))
+    delta_np = rng.uniform(-0.3, 0.3, size=(num_ctrl, 6))
+    lo, hi = float(knots_np[degree]), float(knots_np[num_ctrl])
+    params_np = np.linspace(lo + 0.08 * (hi - lo), hi - 0.08 * (hi - lo), 4, dtype=np.float64)
+
+    weights_np = [
+        rng.uniform(-1.0, 1.0, size=(4, 3, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 6)),
+        rng.uniform(-1.0, 1.0, size=(4, 6)),
+        rng.uniform(-1.0, 1.0, size=(4, 6)),
+    ]
+
+    knots_j = jnp.asarray(knots_np, dtype=expected_dtype)
+    base_j = jnp.asarray(base_np, dtype=expected_dtype)
+    delta_j = jnp.asarray(delta_np, dtype=expected_dtype)
+    params_j = jnp.asarray(params_np, dtype=expected_dtype)
+    weights_j = [jnp.asarray(w, dtype=expected_dtype) for w in weights_np]
+
+    def loss_fn(d, u):
+        outs = eval_se3_jets(degree, knots_j, base_j, d, u, max_order=3)
+        return sum(jnp.sum(o * w) for o, w in zip(outs, weights_j))
+
+    val, (g_delta, g_params) = jax.jit(jax.value_and_grad(loss_fn, argnums=(0, 1)))(
+        delta_j, params_j
+    )
+    assert val.dtype == expected_dtype
+    assert g_delta.dtype == expected_dtype
+    assert g_params.dtype == expected_dtype
+    assert np.all(np.isfinite(np.asarray(g_delta)))
+    assert np.all(np.isfinite(np.asarray(g_params)))
+
+    fd_delta, fd_params = _central_fd_grad_se3(
+        degree, knots_np, base_np, delta_np, params_np, weights_np
+    )
+    np.testing.assert_allclose(np.asarray(g_delta, dtype=np.float64), fd_delta, atol=atol, rtol=rtol)
+    np.testing.assert_allclose(np.asarray(g_params, dtype=np.float64), fd_params, atol=atol, rtol=rtol)
+
+
+def test_jax_vjp_and_chronopath_se3_jets():
+    x64 = bool(jax.config.jax_enable_x64)
+    expected_dtype = jnp.float64 if x64 else jnp.float32
+    atol = 1e-7 if x64 else 1e-4
+    rtol = 1e-6 if x64 else 1e-4
+
+    rng = np.random.default_rng(7001)
+    degree = 3
+    num_ctrl = 7
+    knots_np = lieflow.uniform_clamped_knots(degree, num_ctrl)
+    base_np = lieflow.se3_exp(rng.uniform(-0.5, 0.5, size=(num_ctrl, 6)))
+    delta_np = rng.uniform(-0.25, 0.25, size=(num_ctrl, 6))
+    params_np = np.array([0.15, 0.44, 0.72, 0.89], dtype=np.float64)
+
+    knots_j = jnp.asarray(knots_np, dtype=expected_dtype)
+    base_j = jnp.asarray(base_np, dtype=expected_dtype)
+    delta_j = jnp.asarray(delta_np, dtype=expected_dtype)
+    params_j = jnp.asarray(params_np, dtype=expected_dtype)
+
+    primals, vjp_fn = jax.vjp(
+        lambda d, u: chronopath_se3_jets(degree, knots_j, base_j, d, u),
+        delta_j,
+        params_j,
+    )
+    rot, trans, xi_s, xi_ss = primals
+    assert rot.shape == (4, 3, 3) and rot.dtype == expected_dtype
+    assert trans.shape == (4, 3) and trans.dtype == expected_dtype
+    assert xi_s.shape == (4, 6) and xi_s.dtype == expected_dtype
+    assert xi_ss.shape == (4, 6) and xi_ss.dtype == expected_dtype
+
+    cots_np = [
+        rng.uniform(-1.0, 1.0, size=(4, 3, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 3)),
+        rng.uniform(-1.0, 1.0, size=(4, 6)),
+        rng.uniform(-1.0, 1.0, size=(4, 6)),
+    ]
+    cots_j = tuple(jnp.asarray(c, dtype=expected_dtype) for c in cots_np)
+    g_delta, g_params = vjp_fn(cots_j)
+
+    full_weights = cots_np + [np.zeros((4, 6), dtype=np.float64)]
+    fd_delta, fd_params = _central_fd_grad_se3(
+        degree, knots_np, base_np, delta_np, params_np, full_weights
+    )
+    np.testing.assert_allclose(np.asarray(g_delta, dtype=np.float64), fd_delta, atol=atol, rtol=rtol)
+    np.testing.assert_allclose(np.asarray(g_params, dtype=np.float64), fd_params, atol=atol, rtol=rtol)

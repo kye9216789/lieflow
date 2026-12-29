@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.10,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "lieflow"
+version = "0.1.0"
+description = "Lie group cumulative B-splines and analytical differentiation on SO(3) and SE(3)"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+torch = ["torch>=2.2"]
+jax = ["jax>=0.4.30"]
+dev = ["pytest>=8.0"]
+
+[tool.maturin]
+bindings = "pyo3"
+manifest-path = "crates/lieflow-py/Cargo.toml"
+python-source = "python"
+module-name = "lieflow._core"
+features = ["pyo3/extension-module"]
