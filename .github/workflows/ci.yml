@@ -69,6 +69,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90.0
         with:
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Check wasm32-unknown-unknown targets
         run: |
@@ -83,15 +84,20 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          components: rustfmt, clippy
+      - name: Create isolated virtualenv
+        run: |
+          python -m venv /tmp/ci-venv
+          echo "/tmp/ci-venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=/tmp/ci-venv" >> "$GITHUB_ENV"
       - name: Install Python test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install "maturin>=1.10,<2.0" "numpy>=1.26" "pytest>=8.0" "jax[cpu]>=0.4.30"
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Build and install wheel
-        run: |
-          maturin build --release --out dist
-          python -m pip install --force-reinstall dist/*.whl
+      - name: Build and install extension
+        run: maturin develop --release
       - name: Run isolated pytest suites (0 skips required)
         shell: bash
         run: |
@@ -100,7 +106,7 @@ jobs:
             local xml="$1"
             shift
             "$@" --junitxml="$xml"
-            python3 - "$xml" <<'PY'
+            python - "$xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
           root = ET.parse(sys.argv[1]).getroot()
           skipped = sum(int(ts.attrib.get("skipped", 0)) for ts in root.iter("testsuite"))
