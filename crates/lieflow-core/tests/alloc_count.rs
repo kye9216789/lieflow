@@ -358,6 +358,30 @@ fn phase2_spline_evaluation_zero_allocations() {
         fm_allocs, 0,
         "degree {full_mult_p} full-multiplicity interior knot: expected zero heap allocations, observed {fm_allocs}"
     );
+
+    let sub_u = 1e-310_f64;
+    for &p in &[16usize, 17, 18, 34, 66] {
+        let count = p + 2;
+        let mut knots = Vec::with_capacity(2 * p + 3);
+        knots.extend(std::iter::repeat_n(0.0, p + 1));
+        knots.push(sub_u);
+        knots.extend(std::iter::repeat_n(1.0, p + 1));
+        let poses: Vec<SO3> = (0..count)
+            .map(|i| SO3::exp(&[0.0, 0.0, 0.01 * i as f64]).unwrap())
+            .collect();
+        let sp = SO3Spline::new(p, knots, poses).unwrap();
+        let mut ws = sp.workspace().unwrap();
+        let sub_allocs = count_allocations(|| {
+            let _j = black_box(
+                sp.eval_jet_with_workspace(sub_u, 0, Side::Left, &mut ws)
+                    .unwrap(),
+            );
+        });
+        assert_eq!(
+            sub_allocs, 0,
+            "degree {p} subnormal span Side::Left order 0: expected zero heap allocations, observed {sub_allocs}"
+        );
+    }
 }
 
 #[cfg(feature = "diff")]

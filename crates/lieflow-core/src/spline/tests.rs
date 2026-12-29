@@ -1,4 +1,6 @@
-use rtgeomdl_basis::basis::{basis_funs, ders_basis_funs, find_span, find_span_side, Side};
+use rtgeomdl_basis::basis::{
+    basis_funs, basis_funs_into, ders_basis_funs, find_span, find_span_side, Side,
+};
 use rtgeomdl_basis::knot::generate_uniform;
 
 use crate::spline::cumulative::{basis_funs_with_scratch, ders_basis_funs_with_scratch};
@@ -781,17 +783,7 @@ fn high_degree_fallback_matches_upstream_basis_and_ders() {
         let span_left = find_span_side(n, p, 0.5, &knots, Side::Left).unwrap();
         let stride = p + 1;
         let mut basis_got = vec![0.0; stride];
-        let mut left = vec![0.0; stride];
-        let mut right = vec![0.0; stride];
-        basis_funs_with_scratch(
-            span_left,
-            0.5,
-            p,
-            &knots,
-            &mut basis_got,
-            &mut left,
-            &mut right,
-        );
+        basis_funs_with_scratch(span_left, 0.5, p, &knots, &mut basis_got);
         let basis_ref = basis_funs(span_left, 0.5, p, &knots).unwrap();
         for (j, (&got, &expected)) in basis_got.iter().zip(basis_ref.iter()).enumerate() {
             let tol = 16.0 * EPS * expected.abs().max(1.0);
@@ -817,8 +809,6 @@ fn high_degree_fallback_matches_upstream_basis_and_ders() {
             order_lo,
             lower_knots,
             &mut ders_got,
-            &mut left[..lo_stride],
-            &mut right[..lo_stride],
             &mut ndu,
             &mut a0,
             &mut a1,
@@ -842,7 +832,7 @@ fn high_degree_fallback_matches_upstream_basis_and_ders() {
         for &side in &[Side::Left, Side::Right] {
             for &u in &[0.25, 0.5, 0.75] {
                 let sp = find_span_side(fm_n, p, u, &fm_knots, side).unwrap();
-                basis_funs_with_scratch(sp, u, p, &fm_knots, &mut basis_got, &mut left, &mut right);
+                basis_funs_with_scratch(sp, u, p, &fm_knots, &mut basis_got);
                 let b_ref = basis_funs(sp, u, p, &fm_knots).unwrap();
                 for (j, (&got, &expected)) in basis_got.iter().zip(b_ref.iter()).enumerate() {
                     let tol = 16.0 * EPS * expected.abs().max(1.0);
@@ -859,8 +849,6 @@ fn high_degree_fallback_matches_upstream_basis_and_ders() {
                     order_lo,
                     fm_lower_knots,
                     &mut ders_got,
-                    &mut left[..lo_stride],
-                    &mut right[..lo_stride],
                     &mut ndu,
                     &mut a0,
                     &mut a1,
@@ -874,6 +862,84 @@ fn high_degree_fallback_matches_upstream_basis_and_ders() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn subnormal_span_side_left_order_zero_no_overflow() {
+    let u = 1e-310_f64;
+    for &p in &[16usize, 17, 18, 34, 66] {
+        let count = p + 2;
+        let mut knots = Vec::with_capacity(2 * p + 3);
+        knots.extend(std::iter::repeat_n(0.0, p + 1));
+        knots.push(u);
+        knots.extend(std::iter::repeat_n(1.0, p + 1));
+        let poses: Vec<SO3> = (0..count)
+            .map(|i| SO3::exp(&[0.0, 0.0, 0.01 * i as f64]).unwrap())
+            .collect();
+        let sp = SO3Spline::new(p, knots.clone(), poses).unwrap();
+        let mut ws = sp.workspace().unwrap();
+        let jet = sp
+            .eval_jet_with_workspace(u, 0, Side::Left, &mut ws)
+            .unwrap();
+        assert!(jet.pose.quaternion().iter().all(|x| x.is_finite()));
+
+        let span_left = find_span_side(count - 1, p, u, &knots, Side::Left).unwrap();
+        let stride = p + 1;
+        let mut basis_got = vec![0.0; stride];
+        basis_funs_with_scratch(span_left, u, p, &knots, &mut basis_got);
+        let mut basis_ref = vec![0.0; stride];
+        let mut left = vec![0.0; stride];
+        let mut right = vec![0.0; stride];
+        basis_funs_into(
+            span_left,
+            u,
+            p,
+            &knots,
+            &mut basis_ref,
+            &mut left,
+            &mut right,
+        )
+        .unwrap();
+
+        let sum: f64 = basis_got.iter().sum();
+        assert!(
+            (sum - 1.0).abs() <= 16.0 * EPS,
+            "subnormal span p={p}: partition of unity sum={sum}"
+        );
+        for (j, (&got, &expected)) in basis_got.iter().zip(basis_ref.iter()).enumerate() {
+            assert!(
+                (got - expected).abs() <= 16.0 * EPS,
+                "subnormal span p={p} basis[{j}]: got={got} expected={expected}"
+            );
+        }
+
+        let mut ders_got = vec![0.0; stride];
+        let mut ndu = vec![0.0; stride * stride];
+        let mut a0 = vec![0.0; stride];
+        let mut a1 = vec![0.0; stride];
+        ders_basis_funs_with_scratch(
+            span_left,
+            u,
+            p,
+            0,
+            &knots,
+            &mut ders_got,
+            &mut ndu,
+            &mut a0,
+            &mut a1,
+        );
+        let ders_sum: f64 = ders_got.iter().sum();
+        assert!(
+            (ders_sum - 1.0).abs() <= 16.0 * EPS,
+            "subnormal span p={p} ders order=0 sum={ders_sum}"
+        );
+        for (j, (&got, &expected)) in ders_got.iter().zip(basis_ref.iter()).enumerate() {
+            assert!(
+                (got - expected).abs() <= 16.0 * EPS,
+                "subnormal span p={p} ders[{j}]: got={got} expected={expected}"
+            );
         }
     }
 }
