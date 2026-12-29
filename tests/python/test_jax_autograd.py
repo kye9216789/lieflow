@@ -294,3 +294,138 @@ def test_jax_integer_inputs_promote_to_real_float():
     np.testing.assert_allclose(np.asarray(vel_se3_i), np.asarray(vel_se3_f), atol=atol)
     np.testing.assert_allclose(np.asarray(acc_se3_i), np.asarray(acc_se3_f), atol=atol)
     np.testing.assert_allclose(np.asarray(jerk_se3_i), np.asarray(jerk_se3_f), atol=atol)
+
+
+def test_jax_mixed_narrow_float_and_int_inputs():
+    x64 = bool(jax.config.jax_enable_x64)
+    expected_dtype = jnp.float64 if x64 else jnp.float32
+    atol = 1e-7 if x64 else 1e-4
+
+    degree = 3
+    z_angles = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.3], [0.0, 0.0, 0.6], [0.0, 0.0, 0.9]])
+    base_so3 = lieflow.so3_exp(z_angles)
+    se3_twists = np.column_stack(
+        [
+            np.array([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.5, 0.1, 0.0], [0.9, 0.2, 0.1]]),
+            z_angles,
+        ]
+    )
+    base_se3 = lieflow.se3_exp(se3_twists)
+
+    knots_2049 = np.array([2048.0] * 4 + [2052.0] * 4, dtype=np.float64)
+    u_2049_int = jnp.array([2049], dtype=jnp.int32)
+    u_2049_f64 = np.array([2049.0], dtype=np.float64)
+    ref_so3_rot, _, _, _ = lieflow.eval_so3_jets_from_tangent(
+        degree, knots_2049, base_so3, np.zeros((4, 3), dtype=np.float64), u_2049_f64, 3
+    )
+    ref_se3_rot, ref_se3_trans, _, _, _ = lieflow.eval_se3_jets_from_tangent(
+        degree, knots_2049, base_se3, np.zeros((4, 6), dtype=np.float64), u_2049_f64, 3
+    )
+
+    rot_so3_f16, _, _, _ = eval_so3_jets(
+        degree, knots_2049, base_so3, jnp.zeros((4, 3), dtype=jnp.float16), u_2049_int, max_order=3
+    )
+    assert rot_so3_f16.dtype == expected_dtype
+    np.testing.assert_allclose(np.asarray(rot_so3_f16, dtype=np.float64), ref_so3_rot, atol=atol)
+    assert abs(float(rot_so3_f16[0, 1, 0]) - 0.22310637) < 1e-4
+
+    rot_se3_f16, trans_se3_f16, _, _, _ = eval_se3_jets(
+        degree, knots_2049, base_se3, jnp.zeros((4, 6), dtype=jnp.float16), u_2049_int, max_order=3
+    )
+    assert rot_se3_f16.dtype == expected_dtype
+    assert trans_se3_f16.dtype == expected_dtype
+    np.testing.assert_allclose(np.asarray(rot_se3_f16, dtype=np.float64), ref_se3_rot, atol=atol)
+    np.testing.assert_allclose(np.asarray(trans_se3_f16, dtype=np.float64), ref_se3_trans, atol=atol)
+
+    rot_cp, trans_cp, _, _ = chronopath_se3_jets(
+        degree, knots_2049, base_se3, jnp.zeros((4, 6), dtype=jnp.float16), u_2049_int
+    )
+    assert rot_cp.dtype == expected_dtype
+    np.testing.assert_allclose(np.asarray(rot_cp, dtype=np.float64), ref_se3_rot, atol=atol)
+    np.testing.assert_allclose(np.asarray(trans_cp, dtype=np.float64), ref_se3_trans, atol=atol)
+
+    knots_unit = lieflow.uniform_clamped_knots(degree, 4)
+    u_half_f16 = jnp.array([0.5], dtype=jnp.float16)
+    int_delta_so3 = jnp.array([[0, 0, 1], [0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=jnp.int32)
+    ref_so3_rev, _, _, _ = lieflow.eval_so3_jets_from_tangent(
+        degree,
+        knots_unit,
+        base_so3,
+        np.array(int_delta_so3, dtype=np.float64),
+        np.array([0.5], dtype=np.float64),
+        3,
+    )
+    rot_so3_rev, _, _, _ = eval_so3_jets(
+        degree, knots_unit, base_so3, int_delta_so3, u_half_f16, max_order=3
+    )
+    assert rot_so3_rev.dtype == expected_dtype
+    np.testing.assert_allclose(np.asarray(rot_so3_rev, dtype=np.float64), ref_so3_rev, atol=atol)
+
+    int_delta_se3 = jnp.array(
+        [[1, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]],
+        dtype=jnp.int32,
+    )
+    ref_se3_rev_r, ref_se3_rev_t, _, _, _ = lieflow.eval_se3_jets_from_tangent(
+        degree,
+        knots_unit,
+        base_se3,
+        np.array(int_delta_se3, dtype=np.float64),
+        np.array([0.5], dtype=np.float64),
+        3,
+    )
+    rot_se3_rev, trans_se3_rev, _, _, _ = eval_se3_jets(
+        degree, knots_unit, base_se3, int_delta_se3, u_half_f16, max_order=3
+    )
+    assert rot_se3_rev.dtype == expected_dtype
+    assert trans_se3_rev.dtype == expected_dtype
+    np.testing.assert_allclose(np.asarray(rot_se3_rev, dtype=np.float64), ref_se3_rev_r, atol=atol)
+    np.testing.assert_allclose(np.asarray(trans_se3_rev, dtype=np.float64), ref_se3_rev_t, atol=atol)
+
+    if x64:
+        knots_big = np.array([16777216.0] * 4 + [16777220.0] * 4, dtype=np.float64)
+        u_big_int = jnp.array([16777217], dtype=jnp.int32)
+        rot_so3_big, _, _, _ = eval_so3_jets(
+            degree,
+            knots_big,
+            base_so3,
+            jnp.zeros((4, 3), dtype=jnp.float32),
+            u_big_int,
+            max_order=3,
+        )
+        assert rot_so3_big.dtype == jnp.float64
+        np.testing.assert_allclose(float(rot_so3_big[0, 1, 0]), 0.22310637, atol=1e-6)
+
+        rot_se3_big, trans_se3_big, _, _, _ = eval_se3_jets(
+            degree,
+            knots_big,
+            base_se3,
+            jnp.zeros((4, 6), dtype=jnp.float32),
+            u_big_int,
+            max_order=3,
+        )
+        assert rot_se3_big.dtype == jnp.float64
+        assert trans_se3_big.dtype == jnp.float64
+        np.testing.assert_allclose(float(rot_se3_big[0, 1, 0]), 0.22310637, atol=1e-6)
+
+        rot_so3_rev32, _, _, _ = eval_so3_jets(
+            degree,
+            knots_unit,
+            base_so3,
+            int_delta_so3,
+            jnp.array([0.5], dtype=jnp.float32),
+            max_order=3,
+        )
+        assert rot_so3_rev32.dtype == jnp.float64
+        np.testing.assert_allclose(np.asarray(rot_so3_rev32), ref_so3_rev, atol=1e-12)
+
+        rot_se3_rev32, trans_se3_rev32, _, _, _ = eval_se3_jets(
+            degree,
+            knots_unit,
+            base_se3,
+            int_delta_se3,
+            jnp.array([0.5], dtype=jnp.float32),
+            max_order=3,
+        )
+        assert rot_se3_rev32.dtype == jnp.float64
+        np.testing.assert_allclose(np.asarray(rot_se3_rev32), ref_se3_rev_r, atol=1e-12)
+        np.testing.assert_allclose(np.asarray(trans_se3_rev32), ref_se3_rev_t, atol=1e-12)
