@@ -155,6 +155,22 @@ impl SE3Spline {
         self.control_poses.len()
     }
 
+    #[cfg(all(feature = "diff", feature = "linalg"))]
+    pub(crate) fn set_control_poses(&mut self, control_poses: &[SE3]) -> Result<(), LieError> {
+        if control_poses.len() != self.control_poses.len() {
+            return Err(LieError::DimensionMismatch {
+                expected: self.control_poses.len(),
+                actual: control_poses.len(),
+            });
+        }
+        for (idx, pair) in control_poses.windows(2).enumerate() {
+            let twist = pair[1].rminus(&pair[0])?;
+            self.relative_twists[idx] = twist;
+        }
+        self.control_poses.copy_from_slice(control_poses);
+        Ok(())
+    }
+
     pub fn workspace(&self) -> Result<SplineWorkspace<'_>, LieError> {
         SplineWorkspace::new(&self.knots, self.degree)
     }

@@ -1,0 +1,242 @@
+use lieflow_core::{FitOptions, LieError as CoreLieError, SE3Spline, SO3Spline};
+use numpy::{PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::prelude::*;
+
+use crate::convert::{
+    as_c_slice_1d, as_c_slice_2d, checked_mul_len, lie_err_to_py, parse_se3_slice, parse_so3_slice,
+    snapshot_slice, try_with_capacity, vec_to_pyarray2,
+};
+
+type FitPyOut<'py> = (Bound<'py, PyArray2<f64>>, usize, f64, f64, f64, f64, bool);
+
+struct FitBuffers {
+    ctrl_flat: Vec<f64>,
+    n_ctrl: usize,
+    iterations: usize,
+    initial_cost: f64,
+    final_cost: f64,
+    max_residual_norm: f64,
+    grad_norm: f64,
+    converged: bool,
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    degree,
+    knots,
+    params,
+    target_poses,
+    initial_ctrl=None,
+    sample_weights=None,
+    pin_start=0,
+    pin_end=0,
+    initial_damping=1e-6,
+    smoothness_weight=0.0,
+    max_iters=50,
+    grad_tol=1e-10,
+    step_tol=1e-12,
+    rel_cost_tol=1e-12,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn fit_so3_lsq<'py>(
+    py: Python<'py>,
+    degree: usize,
+    knots: PyReadonlyArray1<'py, f64>,
+    params: PyReadonlyArray1<'py, f64>,
+    target_poses: PyReadonlyArray2<'py, f64>,
+    initial_ctrl: Option<PyReadonlyArray2<'py, f64>>,
+    sample_weights: Option<PyReadonlyArray1<'py, f64>>,
+    pin_start: usize,
+    pin_end: usize,
+    initial_damping: f64,
+    smoothness_weight: f64,
+    max_iters: usize,
+    grad_tol: f64,
+    step_tol: f64,
+    rel_cost_tol: f64,
+) -> PyResult<FitPyOut<'py>> {
+    let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
+    let params_owned = snapshot_slice(as_c_slice_1d(&params, "params")?).map_err(lie_err_to_py)?;
+    let (_m_targets, targets_slice) = as_c_slice_2d(&target_poses, 4, "target_poses")?;
+    let targets_owned = snapshot_slice(targets_slice).map_err(lie_err_to_py)?;
+    let init_owned = match initial_ctrl {
+        Some(ref arr) => {
+            let (_n_init, slice) = as_c_slice_2d(arr, 4, "initial_ctrl")?;
+            Some(snapshot_slice(slice).map_err(lie_err_to_py)?)
+        }
+        None => None,
+    };
+    let weights_owned = match sample_weights {
+        Some(ref arr) => {
+            let slice = as_c_slice_1d(arr, "sample_weights")?;
+            Some(snapshot_slice(slice).map_err(lie_err_to_py)?)
+        }
+        None => None,
+    };
+
+    let options = FitOptions {
+        pin_start,
+        pin_end,
+        initial_damping,
+        smoothness_weight,
+        max_iters,
+        grad_tol,
+        step_tol,
+        rel_cost_tol,
+    };
+
+    let out = py
+        .detach(move || -> Result<FitBuffers, CoreLieError> {
+            let targets = parse_so3_slice(&targets_owned)?;
+            let init_poses = match init_owned.as_deref() {
+                Some(flat) => Some(parse_so3_slice(flat)?),
+                None => None,
+            };
+            let res = SO3Spline::fit_lsq(
+                degree,
+                knots_owned,
+                &params_owned,
+                &targets,
+                init_poses.as_deref(),
+                weights_owned.as_deref(),
+                options,
+            )?;
+            let n_ctrl = res.spline.num_control_poses();
+            let mut ctrl_flat = try_with_capacity(checked_mul_len(n_ctrl, 4)?)?;
+            for pose in res.spline.control_poses() {
+                ctrl_flat.extend_from_slice(&pose.quaternion());
+            }
+            Ok(FitBuffers {
+                ctrl_flat,
+                n_ctrl,
+                iterations: res.iterations,
+                initial_cost: res.initial_cost,
+                final_cost: res.final_cost,
+                max_residual_norm: res.max_residual_norm,
+                grad_norm: res.grad_norm,
+                converged: res.converged,
+            })
+        })
+        .map_err(lie_err_to_py)?;
+
+    Ok((
+        vec_to_pyarray2(py, out.ctrl_flat, out.n_ctrl, 4)?,
+        out.iterations,
+        out.initial_cost,
+        out.final_cost,
+        out.max_residual_norm,
+        out.grad_norm,
+        out.converged,
+    ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    degree,
+    knots,
+    params,
+    target_poses,
+    initial_ctrl=None,
+    sample_weights=None,
+    pin_start=0,
+    pin_end=0,
+    initial_damping=1e-6,
+    smoothness_weight=0.0,
+    max_iters=50,
+    grad_tol=1e-10,
+    step_tol=1e-12,
+    rel_cost_tol=1e-12,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn fit_se3_lsq<'py>(
+    py: Python<'py>,
+    degree: usize,
+    knots: PyReadonlyArray1<'py, f64>,
+    params: PyReadonlyArray1<'py, f64>,
+    target_poses: PyReadonlyArray2<'py, f64>,
+    initial_ctrl: Option<PyReadonlyArray2<'py, f64>>,
+    sample_weights: Option<PyReadonlyArray1<'py, f64>>,
+    pin_start: usize,
+    pin_end: usize,
+    initial_damping: f64,
+    smoothness_weight: f64,
+    max_iters: usize,
+    grad_tol: f64,
+    step_tol: f64,
+    rel_cost_tol: f64,
+) -> PyResult<FitPyOut<'py>> {
+    let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
+    let params_owned = snapshot_slice(as_c_slice_1d(&params, "params")?).map_err(lie_err_to_py)?;
+    let (_m_targets, targets_slice) = as_c_slice_2d(&target_poses, 7, "target_poses")?;
+    let targets_owned = snapshot_slice(targets_slice).map_err(lie_err_to_py)?;
+    let init_owned = match initial_ctrl {
+        Some(ref arr) => {
+            let (_n_init, slice) = as_c_slice_2d(arr, 7, "initial_ctrl")?;
+            Some(snapshot_slice(slice).map_err(lie_err_to_py)?)
+        }
+        None => None,
+    };
+    let weights_owned = match sample_weights {
+        Some(ref arr) => {
+            let slice = as_c_slice_1d(arr, "sample_weights")?;
+            Some(snapshot_slice(slice).map_err(lie_err_to_py)?)
+        }
+        None => None,
+    };
+
+    let options = FitOptions {
+        pin_start,
+        pin_end,
+        initial_damping,
+        smoothness_weight,
+        max_iters,
+        grad_tol,
+        step_tol,
+        rel_cost_tol,
+    };
+
+    let out = py
+        .detach(move || -> Result<FitBuffers, CoreLieError> {
+            let targets = parse_se3_slice(&targets_owned)?;
+            let init_poses = match init_owned.as_deref() {
+                Some(flat) => Some(parse_se3_slice(flat)?),
+                None => None,
+            };
+            let res = SE3Spline::fit_lsq(
+                degree,
+                knots_owned,
+                &params_owned,
+                &targets,
+                init_poses.as_deref(),
+                weights_owned.as_deref(),
+                options,
+            )?;
+            let n_ctrl = res.spline.num_control_poses();
+            let mut ctrl_flat = try_with_capacity(checked_mul_len(n_ctrl, 7)?)?;
+            for pose in res.spline.control_poses() {
+                ctrl_flat.extend_from_slice(&pose.rotation().quaternion());
+                ctrl_flat.extend_from_slice(&pose.translation());
+            }
+            Ok(FitBuffers {
+                ctrl_flat,
+                n_ctrl,
+                iterations: res.iterations,
+                initial_cost: res.initial_cost,
+                final_cost: res.final_cost,
+                max_residual_norm: res.max_residual_norm,
+                grad_norm: res.grad_norm,
+                converged: res.converged,
+            })
+        })
+        .map_err(lie_err_to_py)?;
+
+    Ok((
+        vec_to_pyarray2(py, out.ctrl_flat, out.n_ctrl, 7)?,
+        out.iterations,
+        out.initial_cost,
+        out.final_cost,
+        out.max_residual_norm,
+        out.grad_norm,
+        out.converged,
+    ))
+}

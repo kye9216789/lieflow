@@ -12,6 +12,7 @@ LAYER_RANK: dict[str, int] = {
     "spline": 2,
     "linalg": 2,
     "diff": 3,
+    "fit": 4,
 }
 
 CRATE_REF_RE = re.compile(r"\bcrate::([a-zA-Z_][a-zA-Z0-9_]*)")

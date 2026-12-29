@@ -159,3 +159,37 @@ def se3_jet_jacobian_csr(
     params: NDArray[np.float64],
     order: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]: ...
+
+def fit_so3_lsq(
+    degree: int,
+    knots: NDArray[np.float64],
+    params: NDArray[np.float64],
+    target_poses: NDArray[np.float64],
+    initial_ctrl: Optional[NDArray[np.float64]] = None,
+    sample_weights: Optional[NDArray[np.float64]] = None,
+    pin_start: int = 0,
+    pin_end: int = 0,
+    initial_damping: float = 1e-6,
+    smoothness_weight: float = 0.0,
+    max_iters: int = 50,
+    grad_tol: float = 1e-10,
+    step_tol: float = 1e-12,
+    rel_cost_tol: float = 1e-12,
+) -> tuple[NDArray[np.float64], int, float, float, float, float, bool]: ...
+
+def fit_se3_lsq(
+    degree: int,
+    knots: NDArray[np.float64],
+    params: NDArray[np.float64],
+    target_poses: NDArray[np.float64],
+    initial_ctrl: Optional[NDArray[np.float64]] = None,
+    sample_weights: Optional[NDArray[np.float64]] = None,
+    pin_start: int = 0,
+    pin_end: int = 0,
+    initial_damping: float = 1e-6,
+    smoothness_weight: float = 0.0,
+    max_iters: int = 50,
+    grad_tol: float = 1e-10,
+    step_tol: float = 1e-12,
+    rel_cost_tol: float = 1e-12,
+) -> tuple[NDArray[np.float64], int, float, float, float, float, bool]: ...

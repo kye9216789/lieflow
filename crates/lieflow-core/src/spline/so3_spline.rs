@@ -159,6 +159,25 @@ impl SO3Spline {
         self.control_poses.len()
     }
 
+    #[cfg(all(feature = "diff", feature = "linalg"))]
+    pub(crate) fn set_control_poses(&mut self, control_poses: &[SO3]) -> Result<(), LieError> {
+        if control_poses.len() != self.control_poses.len() {
+            return Err(LieError::DimensionMismatch {
+                expected: self.control_poses.len(),
+                actual: control_poses.len(),
+            });
+        }
+        self.control_poses.copy_from_slice(control_poses);
+        for (dst, pair) in self
+            .relative_twists
+            .iter_mut()
+            .zip(self.control_poses.windows(2))
+        {
+            *dst = pair[1].rminus(&pair[0]);
+        }
+        Ok(())
+    }
+
     pub fn workspace(&self) -> Result<SplineWorkspace<'_>, LieError> {
         SplineWorkspace::new(&self.knots, self.degree)
     }

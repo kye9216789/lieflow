@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Generic, TypeVar
+
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
@@ -13,6 +16,8 @@ from lieflow._core import (
     eval_se3_jets_from_tangent,
     eval_so3_jets,
     eval_so3_jets_from_tangent,
+    fit_se3_lsq as _core_fit_se3_lsq,
+    fit_so3_lsq as _core_fit_so3_lsq,
     jvp_se3_jets_from_tangent,
     jvp_so3_jets_from_tangent,
     se3_exp,
@@ -30,6 +35,19 @@ from lieflow._core import (
     vjp_se3_jets_from_tangent,
     vjp_so3_jets_from_tangent,
 )
+
+SplineT = TypeVar("SplineT", "SO3Spline", "SE3Spline")
+
+
+@dataclass(frozen=True)
+class FitResult(Generic[SplineT]):
+    spline: SplineT
+    iterations: int
+    initial_cost: float
+    final_cost: float
+    max_residual_norm: float
+    grad_norm: float
+    converged: bool
 
 
 def _as_f64_c_array(values: ArrayLike) -> NDArray[np.float64]:
@@ -133,6 +151,41 @@ class SO3Spline:
     ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]:
         return self.jet_jacobian_csr(params, order=0)
 
+    @classmethod
+    def fit_lsq(
+        cls,
+        degree: int,
+        knots: ArrayLike,
+        params: ArrayLike,
+        target_poses: ArrayLike,
+        initial_ctrl: ArrayLike | None = None,
+        sample_weights: ArrayLike | None = None,
+        pin_start: int = 0,
+        pin_end: int = 0,
+        initial_damping: float = 1e-6,
+        smoothness_weight: float = 0.0,
+        max_iters: int = 50,
+        grad_tol: float = 1e-10,
+        step_tol: float = 1e-12,
+        rel_cost_tol: float = 1e-12,
+    ) -> FitResult[SO3Spline]:
+        return fit_so3_lsq(
+            degree=degree,
+            knots=knots,
+            params=params,
+            target_poses=target_poses,
+            initial_ctrl=initial_ctrl,
+            sample_weights=sample_weights,
+            pin_start=pin_start,
+            pin_end=pin_end,
+            initial_damping=initial_damping,
+            smoothness_weight=smoothness_weight,
+            max_iters=max_iters,
+            grad_tol=grad_tol,
+            step_tol=step_tol,
+            rel_cost_tol=rel_cost_tol,
+        )
+
 
 class SE3Spline:
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
@@ -223,10 +276,166 @@ class SE3Spline:
     ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], int, int]:
         return self.jet_jacobian_csr(params, order=0)
 
+    @classmethod
+    def fit_lsq(
+        cls,
+        degree: int,
+        knots: ArrayLike,
+        params: ArrayLike,
+        target_poses: ArrayLike,
+        initial_ctrl: ArrayLike | None = None,
+        sample_weights: ArrayLike | None = None,
+        pin_start: int = 0,
+        pin_end: int = 0,
+        initial_damping: float = 1e-6,
+        smoothness_weight: float = 0.0,
+        max_iters: int = 50,
+        grad_tol: float = 1e-10,
+        step_tol: float = 1e-12,
+        rel_cost_tol: float = 1e-12,
+    ) -> FitResult[SE3Spline]:
+        return fit_se3_lsq(
+            degree=degree,
+            knots=knots,
+            params=params,
+            target_poses=target_poses,
+            initial_ctrl=initial_ctrl,
+            sample_weights=sample_weights,
+            pin_start=pin_start,
+            pin_end=pin_end,
+            initial_damping=initial_damping,
+            smoothness_weight=smoothness_weight,
+            max_iters=max_iters,
+            grad_tol=grad_tol,
+            step_tol=step_tol,
+            rel_cost_tol=rel_cost_tol,
+        )
+
+
+def fit_so3_lsq(
+    degree: int,
+    knots: ArrayLike,
+    params: ArrayLike,
+    target_poses: ArrayLike,
+    initial_ctrl: ArrayLike | None = None,
+    sample_weights: ArrayLike | None = None,
+    pin_start: int = 0,
+    pin_end: int = 0,
+    initial_damping: float = 1e-6,
+    smoothness_weight: float = 0.0,
+    max_iters: int = 50,
+    grad_tol: float = 1e-10,
+    step_tol: float = 1e-12,
+    rel_cost_tol: float = 1e-12,
+) -> FitResult[SO3Spline]:
+    knots_arr = _as_f64_c_array(knots)
+    params_arr = _as_f64_c_array(params)
+    targets_arr = _as_f64_c_array(target_poses)
+    if knots_arr.ndim != 1 or params_arr.ndim != 1 or targets_arr.ndim != 2:
+        raise DomainError("knots and params must be 1D and target_poses must be 2D (M, 4)")
+    init_arr: NDArray[np.float64] | None = None
+    if initial_ctrl is not None:
+        init_arr = _as_f64_c_array(initial_ctrl)
+        if init_arr.ndim != 2:
+            raise DomainError(f"initial_ctrl must be 2D (N, 4), got shape {init_arr.shape}")
+    weights_arr: NDArray[np.float64] | None = None
+    if sample_weights is not None:
+        weights_arr = _as_f64_c_array(sample_weights)
+        if weights_arr.ndim != 1:
+            raise DomainError(f"sample_weights must be 1D (M,), got shape {weights_arr.shape}")
+    if pin_start < 0 or pin_end < 0 or max_iters < 0 or degree < 0:
+        raise DomainError("degree, pin_start, pin_end, and max_iters must be non-negative")
+    ctrl, iterations, initial_cost, final_cost, max_res, grad_norm, converged = _core_fit_so3_lsq(
+        int(degree),
+        knots_arr,
+        params_arr,
+        targets_arr,
+        init_arr,
+        weights_arr,
+        int(pin_start),
+        int(pin_end),
+        float(initial_damping),
+        float(smoothness_weight),
+        int(max_iters),
+        float(grad_tol),
+        float(step_tol),
+        float(rel_cost_tol),
+    )
+    return FitResult(
+        spline=SO3Spline(int(degree), knots_arr, ctrl),
+        iterations=iterations,
+        initial_cost=initial_cost,
+        final_cost=final_cost,
+        max_residual_norm=max_res,
+        grad_norm=grad_norm,
+        converged=converged,
+    )
+
+
+def fit_se3_lsq(
+    degree: int,
+    knots: ArrayLike,
+    params: ArrayLike,
+    target_poses: ArrayLike,
+    initial_ctrl: ArrayLike | None = None,
+    sample_weights: ArrayLike | None = None,
+    pin_start: int = 0,
+    pin_end: int = 0,
+    initial_damping: float = 1e-6,
+    smoothness_weight: float = 0.0,
+    max_iters: int = 50,
+    grad_tol: float = 1e-10,
+    step_tol: float = 1e-12,
+    rel_cost_tol: float = 1e-12,
+) -> FitResult[SE3Spline]:
+    knots_arr = _as_f64_c_array(knots)
+    params_arr = _as_f64_c_array(params)
+    targets_arr = _as_f64_c_array(target_poses)
+    if knots_arr.ndim != 1 or params_arr.ndim != 1 or targets_arr.ndim != 2:
+        raise DomainError("knots and params must be 1D and target_poses must be 2D (M, 7)")
+    init_arr: NDArray[np.float64] | None = None
+    if initial_ctrl is not None:
+        init_arr = _as_f64_c_array(initial_ctrl)
+        if init_arr.ndim != 2:
+            raise DomainError(f"initial_ctrl must be 2D (N, 7), got shape {init_arr.shape}")
+    weights_arr: NDArray[np.float64] | None = None
+    if sample_weights is not None:
+        weights_arr = _as_f64_c_array(sample_weights)
+        if weights_arr.ndim != 1:
+            raise DomainError(f"sample_weights must be 1D (M,), got shape {weights_arr.shape}")
+    if pin_start < 0 or pin_end < 0 or max_iters < 0 or degree < 0:
+        raise DomainError("degree, pin_start, pin_end, and max_iters must be non-negative")
+    ctrl, iterations, initial_cost, final_cost, max_res, grad_norm, converged = _core_fit_se3_lsq(
+        int(degree),
+        knots_arr,
+        params_arr,
+        targets_arr,
+        init_arr,
+        weights_arr,
+        int(pin_start),
+        int(pin_end),
+        float(initial_damping),
+        float(smoothness_weight),
+        int(max_iters),
+        float(grad_tol),
+        float(step_tol),
+        float(rel_cost_tol),
+    )
+    return FitResult(
+        spline=SE3Spline(int(degree), knots_arr, ctrl),
+        iterations=iterations,
+        initial_cost=initial_cost,
+        final_cost=final_cost,
+        max_residual_norm=max_res,
+        grad_norm=grad_norm,
+        converged=converged,
+    )
+
 
 __all__ = [
     "BasisError",
     "DomainError",
+    "FitResult",
     "LieError",
     "NumericalOverflowError",
     "SE3Spline",
@@ -236,6 +445,8 @@ __all__ = [
     "eval_se3_jets_from_tangent",
     "eval_so3_jets",
     "eval_so3_jets_from_tangent",
+    "fit_se3_lsq",
+    "fit_so3_lsq",
     "jvp_se3_jets_from_tangent",
     "jvp_so3_jets_from_tangent",
     "se3_exp",

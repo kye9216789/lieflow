@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod convert;
+mod fit_py;
 
 use convert::{
     all_finite, as_c_slice_1d, as_c_slice_2d, as_c_slice_3d, as_c_slice_dyn_last, basis_err_to_py,
@@ -1376,5 +1377,7 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(jvp_se3_jets_from_tangent, m)?)?;
     m.add_function(wrap_pyfunction!(so3_jet_jacobian_csr, m)?)?;
     m.add_function(wrap_pyfunction!(se3_jet_jacobian_csr, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_py::fit_so3_lsq, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_py::fit_se3_lsq, m)?)?;
     Ok(())
 }

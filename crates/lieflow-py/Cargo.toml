@@ -12,7 +12,7 @@ name = "_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-lieflow-core = { path = "../lieflow-core", features = ["parallel", "diff"] }
+lieflow-core = { path = "../lieflow-core", features = ["parallel", "diff", "linalg"] }
 rtgeomdl-basis = { workspace = true }
 pyo3 = { workspace = true }
 numpy = { workspace = true }

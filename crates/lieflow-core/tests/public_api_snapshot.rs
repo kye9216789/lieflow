@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 #[cfg(all(feature = "diff", feature = "linalg"))]
-use lieflow_core::csr_to_faer_csc;
+use lieflow_core::{csr_to_faer_csc, FitOptions, FitResult};
 use lieflow_core::{
     BasisError, LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, Side, SplineWorkspace, SE3, SO3,
 };
@@ -300,6 +300,28 @@ fn public_method_signatures_are_stable() {
 
     #[cfg(all(feature = "diff", feature = "linalg"))]
     {
+        type SO3FitFn = fn(
+            usize,
+            Vec<f64>,
+            &[f64],
+            &[SO3],
+            Option<&[SO3]>,
+            Option<&[f64]>,
+            FitOptions,
+        ) -> Result<FitResult<SO3Spline>, LieError>;
+        type SE3FitFn = fn(
+            usize,
+            Vec<f64>,
+            &[f64],
+            &[SE3],
+            Option<&[SE3]>,
+            Option<&[f64]>,
+            FitOptions,
+        ) -> Result<FitResult<SE3Spline>, LieError>;
+
         let _ = csr_to_faer_csc;
+        let _opts: FitOptions = FitOptions::default();
+        let _: SO3FitFn = SO3Spline::fit_lsq;
+        let _: SE3FitFn = SE3Spline::fit_lsq;
     }
 }
