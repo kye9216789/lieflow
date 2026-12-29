@@ -160,3 +160,46 @@ def test_all_group_transforms():
     for r, g in zip(ref, out):
         torch.testing.assert_close(g, r, atol=0, rtol=0)
     check_cupti(step)
+
+
+def assert_vjp_rejects_forward_ad(op, args, output=0):
+    torch.library.opcheck(op, args)
+    for i, arg in enumerate(args):
+        if not isinstance(arg, torch.Tensor) or not arg.numel():
+            continue
+
+        def evaluate(value):
+            return op(*args[:i], value, *args[i + 1 :])[output]
+
+        tangent = torch.ones_like(arg)
+        with pytest.raises(NotImplementedError, match="Forward-mode"):
+            torch.func.jvp(evaluate, (arg,), (tangent,))
+        with torch.autograd.forward_ad.dual_level():
+            dual = torch.autograd.forward_ad.make_dual(arg, tangent)
+            with pytest.raises(NotImplementedError, match="Forward-mode"):
+                evaluate(dual)
+
+
+@pytest.mark.parametrize("width", [3, 6])
+@pytest.mark.parametrize("with_base", [False, True])
+def test_direct_group_vjp_forward_ad(width, with_base):
+    x = torch.linspace(0.1, 0.3, width, device="cuda", dtype=torch.double).reshape(
+        1, width
+    )
+    bar = x.new_ones((1, width + 1))
+    base = bar.clone() if with_base else x.new_empty(0)
+    assert_vjp_rejects_forward_ad(
+        torch.ops.lieflow.group_vjp.default, (base, x, bar), output=1
+    )
+
+
+@pytest.mark.parametrize("name", ["vjp", "left_vjp", "r3_vjp"])
+def test_direct_spline_vjp_forward_ad(name):
+    b, x, u = (t.detach() for t in inputs())
+    k = x.new_tensor([[0, 0, 0, 0, 0.5, 1, 1, 1, 1]])
+    u = u.expand(2, -1).contiguous()
+    if name == "r3_vjp":
+        args = (k, x[..., :3].contiguous(), u, 3, 2, x.new_ones((2, 2, 4, 3)))
+    else:
+        args = (k, b.unsqueeze(0), x, u, 3, 2, x.new_ones((2, 2, 34)))
+    assert_vjp_rejects_forward_ad(getattr(torch.ops.lieflow, name).default, args)

@@ -396,7 +396,7 @@ def _reject_forward_ad(*tensors):
         torch.autograd.forward_ad.unpack_dual(t).tangent is not None for t in tensors
     ):
         raise NotImplementedError(
-            "Forward-mode differentiation is not supported for CUDA jets"
+            "Forward-mode differentiation is not supported for LieFlow CUDA operators"
         )
 
 
@@ -620,6 +620,21 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
 
     _cuda_dispatch.impl("r3_jets", _guard_r3, "AutogradCUDA", with_keyset=True)
 
+    def _guard_cuda_vjp(name, op):
+        impl = torch._library.autograd.make_autograd_impl(
+            getattr(torch.ops.lieflow, name).default, op
+        )
+
+        def guarded(keyset, *args):
+            _reject_forward_ad(*(arg for arg in args if isinstance(arg, torch.Tensor)))
+            return impl(keyset, *args)
+
+        _cuda_dispatch.impl(name, guarded, "AutogradCUDA", with_keyset=True)
+
+    _guard_cuda_vjp("vjp", _vjp)
+    _guard_cuda_vjp("left_vjp", _left_vjp)
+    _guard_cuda_vjp("r3_vjp", _r3_vjp)
+
 
 def _launch_group(base, x, bar=None):
     width = x.shape[-1]
@@ -707,6 +722,8 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_group_tensors")
         return _group_impl(keyset, base, x)
 
     _cuda_dispatch.impl("group", _guard_group, "AutogradCUDA", with_keyset=True)
+
+    _guard_cuda_vjp("group_vjp", _group_vjp)
 
 
 def _pose_op(x, width, base=None):

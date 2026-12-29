@@ -5,8 +5,19 @@ def dot(a, b):
     return (a * b).sum(-1, keepdims=True)
 
 
+def _scale(xp, x):
+    if hasattr(x, "detach"):
+        fixed = x.detach()
+    else:
+        from jax.lax import stop_gradient
+
+        fixed = stop_gradient(x)
+    return xp.amax(xp.abs(fixed), -1, keepdims=True)
+
+
 def unit(xp, x):
-    return x / xp.sqrt(dot(x, x))
+    scaled = x / _scale(xp, x)
+    return scaled / xp.sqrt(dot(scaled, scaled))
 
 
 def cross(xp, a, b):
@@ -33,33 +44,34 @@ def exp(xp, x, width):
     if x.shape[-1] != width:
         raise ValueError("Invalid tangent dimension")
     w = x[..., -3:]
-    z = dot(w, w)
-    small = z < 0.01
-    safe = xp.where(small, xp.ones_like(z), z)
-    t = xp.sqrt(safe)
-    s = xp.where(
-        small,
-        0.5 + z * (-1 / 48 + z * (1 / 3840 + z * (-1 / 645120 + z * (1 / 185794560)))),
-        xp.sin(t / 2) / t,
+    scale = _scale(xp, w)
+    small = scale < 0.05
+    local = xp.where(small, w, xp.zeros_like(w))
+    z = dot(local, local)
+    s = 0.5 + z * (-1 / 48 + z * (1 / 3840 + z * (-1 / 645120 + z * (1 / 185794560))))
+    c = 1 + z * (-1 / 8 + z * (1 / 384 + z * (-1 / 46080 + z * (1 / 10321920))))
+    safe_scale = xp.where(small, xp.ones_like(scale), scale)
+    scaled = w / safe_scale
+    length = xp.sqrt(xp.where(small, xp.ones_like(scale), dot(scaled, scaled)))
+    axis = scaled / length
+    t = safe_scale * length
+    sine, cosine = xp.sin(t / 2), xp.cos(t / 2)
+    q = xp.concatenate(
+        (xp.where(small, c, cosine), xp.where(small, s * local, sine * axis)), -1
     )
-    c = xp.where(
-        small,
-        1 + z * (-1 / 8 + z * (1 / 384 + z * (-1 / 46080 + z * (1 / 10321920)))),
-        xp.cos(t / 2),
-    )
-    q = xp.concatenate((c, s * w), -1)
     if width == 3:
         return q
     v = x[..., :3]
-    a = 2 * s * s
-    b = xp.where(
-        small,
-        1 / 6
-        + z * (-1 / 120 + z * (1 / 5040 + z * (-1 / 362880 + z * (1 / 39916800)))),
-        (1 - xp.sin(t) / t) / safe,
+    b = 1 / 6 + z * (-1 / 120 + z * (1 / 5040 + z * (-1 / 362880 + z * (1 / 39916800))))
+    wv = cross(xp, local, v)
+    near = v + (2 * s * s) * wv + b * cross(xp, local, wv)
+    av = cross(xp, axis, v)
+    far = (
+        axis * dot(axis, v)
+        - cross(xp, axis, av) * (2 * sine * cosine / t)
+        + av * (2 * sine * sine / t)
     )
-    wv = cross(xp, w, v)
-    return xp.concatenate((q, v + a * wv + b * cross(xp, w, wv)), -1)
+    return xp.concatenate((q, xp.where(small, near, far)), -1)
 
 
 def plus(xp, base, x, width, split=False):
@@ -77,7 +89,9 @@ def plus(xp, base, x, width, split=False):
 def local_coordinates(xp, pose, stop):
     fixed = stop(pose)
     q = fixed[..., :4]
-    dq = pose[..., :4] - q
+    scale = _scale(xp, q)
+    dq = (pose[..., :4] - q) / scale
+    q = q / scale
     w = (
         2
         * (

@@ -31,7 +31,7 @@ def test_fit_batch(cls, width):
         cls.fit_lsq_batch(x[:0], u, k, 3, grad_tol=-1)
 
 
-@pytest.mark.parametrize("angle", [0.0, 1e-8, 0.7, np.pi])
+@pytest.mark.parametrize("angle", [0.0, 1e-8, 1e-7, 0.7, np.pi])
 def test_group(angle):
     x = torch.tensor(
         [0.3, -0.1, 0.2, angle, 0.0, 0.0], dtype=torch.double, requires_grad=True
@@ -126,3 +126,98 @@ def test_jax_groups():
     ]:
         grad = jax.jit(jax.vmap(jax.grad(lambda z: fn(z).sum())))(values)
         assert np.isfinite(grad).all()
+
+
+def extreme_twists(dtype):
+    angles = [0.0, 1e-12, 1e-7, 0.7, np.pi, 1e8, 1e20, 1e38]
+    if dtype == np.float64:
+        angles.extend([1e55, 1e155, 1e200, 1e308])
+    x = np.zeros((len(angles), 6), dtype=dtype)
+    x[:, :3] = [0.2, -0.1, 0.3]
+    x[:, 3] = angles
+    return x
+
+
+def check_extreme_twists(x, y, grad, radial):
+    t = x[:, 3].astype(np.float64)
+    tol = 3e-6 if x.dtype == np.float32 else 2e-14
+    assert np.isfinite(y).all() and np.isfinite(grad).all()
+    np.testing.assert_allclose(np.linalg.norm(y[:, :4], axis=-1), 1, atol=tol, rtol=0)
+    np.testing.assert_allclose(y[:, 0], np.cos(t / 2), atol=tol, rtol=0)
+    np.testing.assert_allclose(y[:, 1], np.sin(t / 2), atol=tol, rtol=0)
+    np.testing.assert_allclose(radial[:, 3], -0.5 * np.sin(t / 2), atol=tol, rtol=0)
+    reference = np.stack([lf.se3_exp(row.astype(np.float64)) for row in x])
+    np.testing.assert_allclose(y[:, 4:], reference[:, 4:], atol=tol, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_torch_extreme_twists(dtype):
+    x = extreme_twists(dtype)
+    a = torch.from_numpy(x).requires_grad_()
+    y = lt.se3_exp(a)
+    grad = torch.autograd.grad(y.sum(), a)[0]
+    radial = torch.autograd.grad(lt.so3_exp(a[:, 3:])[:, 0].sum(), a)[0]
+    check_extreme_twists(x, y.detach().numpy(), grad.numpy(), radial.numpy())
+
+
+def test_jax_extreme_twists():
+    import jax
+    import jax.numpy as jnp
+    import lieflow.jax as lj
+
+    x = extreme_twists(np.float64 if jax.config.jax_enable_x64 else np.float32)
+    a = jnp.asarray(x)
+    y = jax.jit(lj.se3_exp)(a)
+    grad = jax.jit(jax.grad(lambda z: lj.se3_exp(z).sum()))(a)
+    radial = jax.jit(jax.grad(lambda z: lj.so3_exp(z[:, 3:])[:, 0].sum()))(a)
+    check_extreme_twists(x, np.asarray(y), np.asarray(grad), np.asarray(radial))
+
+
+def scaled_quats(dtype):
+    scales = np.array(
+        [1e-200, 1.0, 1e200] if dtype == np.float64 else [1e-30, 1.0, 1e30], dtype=dtype
+    )
+    return scales, scales[:, None] * np.array([1.0, 0.25, -0.5, 0.125], dtype=dtype)
+
+
+def check_scaled_quats(scales, q, grad):
+    tol = 2e-6 if q.dtype == np.float32 else 1e-14
+    assert np.isfinite(grad).all()
+    np.testing.assert_allclose(np.linalg.norm(q, axis=-1), 1, atol=tol, rtol=0)
+    assert np.linalg.norm(grad[1]) > 0
+    np.testing.assert_allclose(
+        grad * scales[:, None], np.broadcast_to(grad[1], grad.shape), rtol=tol, atol=tol
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_torch_scaled_quats(dtype):
+    from lieflow import _groups
+
+    scales, raw = scaled_quats(dtype)
+    b = torch.from_numpy(raw).requires_grad_()
+    q = lt.so3_rplus(b, b.new_zeros(3))
+    _, d = _groups.local_coordinates(torch, b, torch.detach)
+    for value in (q, d):
+        grad = torch.autograd.grad(value.sum(), b)[0]
+        check_scaled_quats(scales, q.detach().numpy(), grad.numpy())
+
+
+def test_jax_scaled_quats():
+    import jax
+    import jax.numpy as jnp
+    import lieflow.jax as lj
+    from lieflow import _groups
+
+    scales, raw = scaled_quats(np.float64 if jax.config.jax_enable_x64 else np.float32)
+    b = jnp.asarray(raw)
+
+    def plus(x):
+        return lj.so3_rplus(x, jnp.zeros(3, dtype=x.dtype))
+
+    def local(x):
+        return _groups.local_coordinates(jnp, x, jax.lax.stop_gradient)[1]
+
+    for fn in (plus, local):
+        grad = jax.jit(jax.grad(lambda z: fn(z).sum()))(b)
+        check_scaled_quats(scales, np.asarray(plus(b)), np.asarray(grad))
