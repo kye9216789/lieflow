@@ -467,6 +467,28 @@ pub fn find_span_mult(
     Ok((span, mult))
 }
 
+#[inline]
+fn validate_span(span: usize, degree: usize, knots_len: usize) -> Result<usize, BasisError> {
+    let stride = degree.checked_add(1).ok_or(BasisError::InvalidSpan {
+        span,
+        degree,
+        knots_len,
+    })?;
+    let span_end = span.checked_add(degree).ok_or(BasisError::InvalidSpan {
+        span,
+        degree,
+        knots_len,
+    })?;
+    if span < degree || span_end >= knots_len {
+        return Err(BasisError::InvalidSpan {
+            span,
+            degree,
+            knots_len,
+        });
+    }
+    Ok(stride)
+}
+
 pub fn basis_funs_into(
     span: usize,
     u: f64,
@@ -476,7 +498,11 @@ pub fn basis_funs_into(
     left: &mut [f64],
     right: &mut [f64],
 ) -> Result<(), BasisError> {
-    let required = degree + 1;
+    let required = degree.checked_add(1).ok_or(BasisError::InvalidSpan {
+        span,
+        degree,
+        knots_len: knots.len(),
+    })?;
     if basis.len() < required {
         return Err(BasisError::OutputBufferMismatch {
             expected: required,
@@ -495,13 +521,7 @@ pub fn basis_funs_into(
             actual: right.len(),
         });
     }
-    if span < degree || span + degree >= knots.len() {
-        return Err(BasisError::InvalidSpan {
-            span,
-            degree,
-            knots_len: knots.len(),
-        });
-    }
+    let _ = validate_span(span, degree, knots.len())?;
 
     basis_funs_unchecked(span, u, degree, knots, basis, left, right);
 
@@ -514,7 +534,7 @@ pub fn basis_funs(
     degree: usize,
     knots: &[f64],
 ) -> Result<Vec<f64>, BasisError> {
-    let len = degree + 1;
+    let len = validate_span(span, degree, knots.len())?;
     let mut basis = vec![0.0; len];
     let mut left = vec![0.0; len];
     let mut right = vec![0.0; len];
@@ -531,8 +551,14 @@ pub fn all_basis_funs_into(
     left: &mut [f64],
     right: &mut [f64],
 ) -> Result<(), BasisError> {
-    let stride = degree + 1;
-    let required_out = stride * stride;
+    let stride = degree.checked_add(1).ok_or(BasisError::InvalidSpan {
+        span,
+        degree,
+        knots_len: knots.len(),
+    })?;
+    let required_out = stride.checked_mul(stride).ok_or(BasisError::InvalidRange {
+        reason: "basis table size overflows usize",
+    })?;
     if out.len() < required_out {
         return Err(BasisError::OutputBufferMismatch {
             expected: required_out,
@@ -551,13 +577,7 @@ pub fn all_basis_funs_into(
             actual: right.len(),
         });
     }
-    if span < degree || span + degree >= knots.len() {
-        return Err(BasisError::InvalidSpan {
-            span,
-            degree,
-            knots_len: knots.len(),
-        });
-    }
+    let _ = validate_span(span, degree, knots.len())?;
 
     out[..required_out].fill(0.0);
     if degree <= 3 {
@@ -621,8 +641,11 @@ pub fn all_basis_funs(
     degree: usize,
     knots: &[f64],
 ) -> Result<Vec<f64>, BasisError> {
-    let stride = degree + 1;
-    let mut out = vec![0.0; stride * stride];
+    let stride = validate_span(span, degree, knots.len())?;
+    let total = stride.checked_mul(stride).ok_or(BasisError::InvalidRange {
+        reason: "basis table size overflows usize",
+    })?;
+    let mut out = vec![0.0; total];
     if degree <= STACK_DEGREE_LIMIT {
         let mut left = [0.0; STACK_DEGREE_LIMIT + 1];
         let mut right = [0.0; STACK_DEGREE_LIMIT + 1];
@@ -748,13 +771,7 @@ impl<'a> BasisWorkspace<'a> {
                 actual: out.len(),
             });
         }
-        if span < self.degree || span + self.degree >= self.knots.len() {
-            return Err(BasisError::InvalidSpan {
-                span,
-                degree: self.degree,
-                knots_len: self.knots.len(),
-            });
-        }
+        let _ = validate_span(span, self.degree, self.knots.len())?;
         let recip_len = span_recip_len(self.degree);
         basis_funs_cached(
             span,
@@ -785,20 +802,19 @@ impl<'a> BasisWorkspace<'a> {
             });
         }
         let stride = self.degree + 1;
-        let required = (order + 1) * stride;
+        let required = order
+            .checked_add(1)
+            .and_then(|v| v.checked_mul(stride))
+            .ok_or(BasisError::InvalidRange {
+                reason: "derivative basis buffer size overflows usize",
+            })?;
         if out.len() < required {
             return Err(BasisError::OutputBufferMismatch {
                 expected: required,
                 actual: out.len(),
             });
         }
-        if span < self.degree || span + self.degree >= self.knots.len() {
-            return Err(BasisError::InvalidSpan {
-                span,
-                degree: self.degree,
-                knots_len: self.knots.len(),
-            });
-        }
+        let _ = validate_span(span, self.degree, self.knots.len())?;
         let scale_h = ders_basis_funs_rescaled_with_scratch(
             span,
             u,
@@ -996,21 +1012,24 @@ pub fn ders_basis_funs_into(
     knots: &[f64],
     ders: &mut [f64],
 ) -> Result<(), BasisError> {
-    let stride = degree + 1;
-    let required = (order + 1) * stride;
+    let stride = degree.checked_add(1).ok_or(BasisError::InvalidSpan {
+        span,
+        degree,
+        knots_len: knots.len(),
+    })?;
+    let required = order
+        .checked_add(1)
+        .and_then(|v| v.checked_mul(stride))
+        .ok_or(BasisError::InvalidRange {
+            reason: "derivative basis buffer size overflows usize",
+        })?;
     if ders.len() < required {
         return Err(BasisError::OutputBufferMismatch {
             expected: required,
             actual: ders.len(),
         });
     }
-    if span < degree || span + degree >= knots.len() {
-        return Err(BasisError::InvalidSpan {
-            span,
-            degree,
-            knots_len: knots.len(),
-        });
-    }
+    let _ = validate_span(span, degree, knots.len())?;
 
     let recip_len = span_recip_len(degree);
     if degree <= 3 {
@@ -1204,8 +1223,10 @@ pub fn ders_basis_funs(
             reason: "derivative order exceeds maximum supported order (1024)",
         });
     }
-    let len = (order + 1)
-        .checked_mul(degree + 1)
+    let stride = validate_span(span, degree, knots.len())?;
+    let len = order
+        .checked_add(1)
+        .and_then(|v| v.checked_mul(stride))
         .ok_or(BasisError::InvalidRange {
             reason: "derivative basis buffer size overflows usize",
         })?;
@@ -1214,10 +1235,31 @@ pub fn ders_basis_funs(
     Ok(ders)
 }
 
+#[inline]
+fn is_right_endpoint_left_limit(degree: usize, knots: &[f64], max_index: usize, u: f64) -> bool {
+    let m = knots.len() - 1;
+    if u == knots[m] {
+        return true;
+    }
+    if let Some(min_domain_knots) = degree.checked_add(1).and_then(|v| v.checked_mul(2)) {
+        if knots.len() >= min_domain_knots {
+            let u_min = knots[degree];
+            let u_max = knots[max_index + 1];
+            if u_min < u_max && u == u_max {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn one_basis_fun(degree: usize, knots: &[f64], i: usize, u: f64) -> Result<f64, BasisError> {
-    if knots.len() < degree + 2 {
+    let min_knots = degree.checked_add(2).ok_or(BasisError::InvalidRange {
+        reason: "degree overflows knot vector length calculation",
+    })?;
+    if knots.len() < min_knots {
         return Err(BasisError::InvalidKnotVectorLength {
-            expected: degree + 2,
+            expected: min_knots,
             actual: knots.len(),
         });
     }
@@ -1234,11 +1276,13 @@ pub fn one_basis_fun(degree: usize, knots: &[f64], i: usize, u: f64) -> Result<f
         return Ok(0.0);
     }
 
-    if (i == 0 && u == knots[0]) || (i == max_index && u == knots[m]) {
-        return Ok(1.0);
-    }
-
-    if u < knots[i] || u >= knots[i + degree + 1] {
+    let left_limit = is_right_endpoint_left_limit(degree, knots, max_index, u);
+    let out_of_support = if left_limit {
+        u <= knots[i] || u > knots[i + degree + 1]
+    } else {
+        u < knots[i] || u >= knots[i + degree + 1]
+    };
+    if out_of_support {
         return Ok(0.0);
     }
 
@@ -1249,21 +1293,32 @@ pub fn one_basis_fun(degree: usize, knots: &[f64], i: usize, u: f64) -> Result<f
             knots,
             i,
             u,
+            left_limit,
             &mut n_buf[..=degree],
         ))
     } else {
         let mut n_buf = vec![0.0; degree + 1];
-        Ok(one_basis_fun_kernel(degree, knots, i, u, &mut n_buf))
+        Ok(one_basis_fun_kernel(
+            degree, knots, i, u, left_limit, &mut n_buf,
+        ))
     }
 }
 
-fn one_basis_fun_kernel(degree: usize, knots: &[f64], i: usize, u: f64, n_buf: &mut [f64]) -> f64 {
+fn one_basis_fun_kernel(
+    degree: usize,
+    knots: &[f64],
+    i: usize,
+    u: f64,
+    left_limit: bool,
+    n_buf: &mut [f64],
+) -> f64 {
     for j in 0..=degree {
-        n_buf[j] = if u >= knots[i + j] && u < knots[i + j + 1] {
-            1.0
+        let in_span = if left_limit {
+            u > knots[i + j] && u <= knots[i + j + 1]
         } else {
-            0.0
+            u >= knots[i + j] && u < knots[i + j + 1]
         };
+        n_buf[j] = if in_span { 1.0 } else { 0.0 };
     }
 
     for k in 1..=degree {
@@ -1299,9 +1354,12 @@ pub fn ders_one_basis_fun(
     u: f64,
     order: usize,
 ) -> Result<Vec<f64>, BasisError> {
-    if knots.len() < degree + 2 {
+    let min_knots = degree.checked_add(2).ok_or(BasisError::InvalidRange {
+        reason: "degree overflows knot vector length calculation",
+    })?;
+    if knots.len() < min_knots {
         return Err(BasisError::InvalidKnotVectorLength {
-            expected: degree + 2,
+            expected: min_knots,
             actual: knots.len(),
         });
     }
@@ -1321,7 +1379,17 @@ pub fn ders_one_basis_fun(
     }
 
     let mut ders = vec![0.0; order + 1];
-    if !u.is_finite() || u < knots[i] || u >= knots[i + degree + 1] {
+    if !u.is_finite() {
+        return Ok(ders);
+    }
+
+    let left_limit = is_right_endpoint_left_limit(degree, knots, max_index, u);
+    let out_of_support = if left_limit {
+        u <= knots[i] || u > knots[i + degree + 1]
+    } else {
+        u < knots[i] || u >= knots[i + degree + 1]
+    };
+    if out_of_support {
         return Ok(ders);
     }
 
@@ -1335,14 +1403,20 @@ pub fn ders_one_basis_fun(
             i,
             u,
             order,
+            left_limit,
             &mut ders,
             &mut n_tbl[..stride * stride],
             &mut nd[..stride],
         );
     } else {
-        let mut n_tbl = vec![0.0; stride * stride];
+        let tbl_len = stride.checked_mul(stride).ok_or(BasisError::InvalidRange {
+            reason: "basis table size overflows usize",
+        })?;
+        let mut n_tbl = vec![0.0; tbl_len];
         let mut nd = vec![0.0; stride];
-        ders_one_basis_fun_kernel(degree, knots, i, u, order, &mut ders, &mut n_tbl, &mut nd);
+        ders_one_basis_fun_kernel(
+            degree, knots, i, u, order, left_limit, &mut ders, &mut n_tbl, &mut nd,
+        );
     }
 
     if ders.iter().any(|v| !v.is_finite()) {
@@ -1353,22 +1427,29 @@ pub fn ders_one_basis_fun(
             let mut local = vec![support[0]; degree];
             local.extend_from_slice(support);
             local.resize(local.len() + degree, support[degree + 1]);
-            let span = local.partition_point(|&k| k <= u) - 1;
-            let jet = scaled_basis_jet(span, u, &local, degree, order.min(degree));
-            let column = 2 * degree - span;
-            for (dst, row) in ders.iter_mut().zip(jet.chunks_exact(stride)) {
-                *dst = row[column].to_f64();
-            }
-            if ders.iter().any(|v| v.is_nan()) {
-                recover_higher_derivatives(
-                    span,
-                    u,
-                    &local,
-                    degree,
-                    order.min(degree),
-                    column,
-                    &mut ders,
-                )?;
+            let part = if left_limit {
+                local.partition_point(|&k| k < u)
+            } else {
+                local.partition_point(|&k| k <= u)
+            };
+            if part > 0 && part < local.len() {
+                let span = part - 1;
+                let jet = scaled_basis_jet(span, u, &local, degree, order.min(degree));
+                let column = 2 * degree - span;
+                for (dst, row) in ders.iter_mut().zip(jet.chunks_exact(stride)) {
+                    *dst = row[column].to_f64();
+                }
+                if ders.iter().any(|v| v.is_nan()) {
+                    recover_higher_derivatives(
+                        span,
+                        u,
+                        &local,
+                        degree,
+                        order.min(degree),
+                        column,
+                        &mut ders,
+                    )?;
+                }
             }
         }
     }
@@ -1422,6 +1503,7 @@ fn ders_one_basis_fun_kernel(
     i: usize,
     u: f64,
     order: usize,
+    left_limit: bool,
     ders: &mut [f64],
     n_tbl: &mut [f64],
     nd: &mut [f64],
@@ -1429,11 +1511,12 @@ fn ders_one_basis_fun_kernel(
     let stride = degree + 1;
 
     for j in 0..=degree {
-        n_tbl[j * stride] = if u >= knots[i + j] && u < knots[i + j + 1] {
-            1.0
+        let in_span = if left_limit {
+            u > knots[i + j] && u <= knots[i + j + 1]
         } else {
-            0.0
+            u >= knots[i + j] && u < knots[i + j + 1]
         };
+        n_tbl[j * stride] = if in_span { 1.0 } else { 0.0 };
     }
 
     for k in 1..=degree {
@@ -1512,7 +1595,12 @@ impl CsrMatrix {
         row_indices: &mut [usize],
         values: &mut [f64],
     ) -> Result<(), BasisError> {
-        let required_ptrs = self.ncols + 1;
+        let required_ptrs = self.ncols.checked_add(1).ok_or(BasisError::InvalidRange {
+            reason: "CSC column pointer length overflows usize",
+        })?;
+        let required_indptr = self.nrows.checked_add(1).ok_or(BasisError::InvalidRange {
+            reason: "CSR row pointer length overflows usize",
+        })?;
         if col_ptrs.len() < required_ptrs {
             return Err(BasisError::OutputBufferMismatch {
                 expected: required_ptrs,
@@ -1532,7 +1620,7 @@ impl CsrMatrix {
                 actual: values.len(),
             });
         }
-        if self.indptr.len() != self.nrows + 1 || self.indices.len() != nnz {
+        if self.indptr.len() != required_indptr || self.indices.len() != nnz {
             return Err(BasisError::InvalidRange {
                 reason: "inconsistent CSR matrix dimensions",
             });
@@ -1580,7 +1668,13 @@ pub fn basis_matrix_csr(
     params: &[f64],
     deriv_order: usize,
 ) -> Result<CsrMatrix, BasisError> {
-    let min_knots = 2 * (degree + 1);
+    let min_knots =
+        degree
+            .checked_add(1)
+            .and_then(|v| v.checked_mul(2))
+            .ok_or(BasisError::InvalidRange {
+                reason: "degree overflows knot vector length calculation",
+            })?;
     if knots.len() < min_knots {
         return Err(BasisError::InvalidKnotVectorLength {
             expected: min_knots,
@@ -2536,5 +2630,210 @@ mod tests {
                 assert!((got_val - ref_val).abs() <= 1e-12 * scale);
             }
         }
+    }
+
+    #[test]
+    fn test_ders_one_basis_fun_right_endpoint_and_full_parity() {
+        let eps = f64::EPSILON;
+        let k_quad = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let d2 = ders_one_basis_fun(2, &k_quad, 2, 1.0, 2).unwrap();
+        assert!((d2[0] - 1.0).abs() <= 16.0 * eps);
+        assert!((d2[1] - 2.0).abs() <= 16.0 * eps);
+        assert!((d2[2] - 2.0).abs() <= 16.0 * eps);
+        assert!((one_basis_fun(2, &k_quad, 2, 1.0).unwrap() - 1.0).abs() <= 16.0 * eps);
+
+        let d1 = ders_one_basis_fun(2, &k_quad, 1, 1.0, 2).unwrap();
+        assert!(d1[0].abs() <= 16.0 * eps);
+        assert!((d1[1] + 2.0).abs() <= 16.0 * eps);
+        assert!((d1[2] + 4.0).abs() <= 16.0 * eps);
+
+        let d0 = ders_one_basis_fun(2, &k_quad, 0, 1.0, 2).unwrap();
+        assert!(d0[0].abs() <= 16.0 * eps);
+        assert!(d0[1].abs() <= 16.0 * eps);
+        assert!((d0[2] - 2.0).abs() <= 16.0 * eps);
+
+        for p in 1..=4 {
+            let num_ctrlpts = p + 4;
+            let clamped = crate::knot::generate_uniform(p, num_ctrlpts).unwrap();
+            let open = crate::knot::generate_periodic(p, num_ctrlpts).unwrap();
+            let mut nonunif = vec![0.0; p + 1];
+            nonunif.push(0.2);
+            nonunif.push(0.55);
+            if p >= 2 {
+                nonunif.push(0.55);
+            } else {
+                nonunif.push(0.75);
+            }
+            nonunif.extend(std::iter::repeat_n(1.0, p + 1));
+
+            for knots in [clamped, open, nonunif] {
+                let n = knots.len() - p - 2;
+                let u_min = knots[p];
+                let u_max = knots[n + 1];
+                let order = p + 1;
+                let stride = p + 1;
+                let test_us = [
+                    u_min,
+                    u_min + 0.17 * (u_max - u_min),
+                    u_min + 0.5 * (u_max - u_min),
+                    u_min + 0.83 * (u_max - u_min),
+                    u_max,
+                ];
+                for &u in &test_us {
+                    let span = find_span(n, p, u, &knots).unwrap();
+                    let bf = basis_funs(span, u, p, &knots).unwrap();
+                    let ders_all = ders_basis_funs(span, u, p, order, &knots).unwrap();
+                    for i in 0..=n {
+                        let v = one_basis_fun(p, &knots, i, u).unwrap();
+                        let dv = ders_one_basis_fun(p, &knots, i, u, order).unwrap();
+                        if i + p >= span && i <= span {
+                            let j = i + p - span;
+                            assert!(
+                                (v - bf[j]).abs() <= 1e-13,
+                                "p={p} u={u} i={i}: one={v} vs bf={}",
+                                bf[j]
+                            );
+                            for k in 0..=order {
+                                let expected = ders_all[k * stride + j];
+                                let scale = expected.abs().max(1.0);
+                                assert!(
+                                    (dv[k] - expected).abs() <= 1e-12 * scale,
+                                    "p={p} u={u} i={i} k={k}: one={} vs all={expected}",
+                                    dv[k]
+                                );
+                            }
+                        } else {
+                            assert_eq!(v, 0.0, "p={p} u={u} i={i}: expected 0");
+                            assert_eq!(dv, vec![0.0; order + 1], "p={p} u={u} i={i}: expected 0");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_checked_usize_overflow_zero_panic() {
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let mut buf = [0.0; 16];
+        let mut left = [0.0; 16];
+        let mut right = [0.0; 16];
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(matches!(
+                basis_funs(usize::MAX, 0.0, 2, &knots),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                basis_funs(2, 0.0, usize::MAX, &knots),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                basis_funs_into(usize::MAX, 0.0, 2, &knots, &mut buf, &mut left, &mut right),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                basis_funs_into(2, 0.0, usize::MAX, &knots, &mut buf, &mut left, &mut right),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                all_basis_funs(usize::MAX, 0.0, 2, &knots),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                all_basis_funs(2, 0.0, usize::MAX, &knots),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                all_basis_funs_into(usize::MAX, 0.0, 2, &knots, &mut buf, &mut left, &mut right),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                all_basis_funs_into(2, 0.0, usize::MAX, &knots, &mut buf, &mut left, &mut right),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ders_basis_funs(usize::MAX, 0.0, 2, 2, &knots),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ders_basis_funs(2, 0.0, usize::MAX, 2, &knots),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ders_basis_funs(2, 0.0, 2, usize::MAX, &knots),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                ders_basis_funs_into(usize::MAX, 0.0, 2, 2, &knots, &mut buf),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ders_basis_funs_into(2, 0.0, usize::MAX, 2, &knots, &mut buf),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ders_basis_funs_into(2, 0.0, 2, usize::MAX, &knots, &mut buf),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                one_basis_fun(usize::MAX, &knots, 0, 0.5),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                one_basis_fun(2, &knots, usize::MAX, 0.5),
+                Err(BasisError::InvalidBasisIndex { .. })
+            ));
+            assert!(matches!(
+                ders_one_basis_fun(usize::MAX, &knots, 0, 0.5, 2),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                ders_one_basis_fun(2, &knots, usize::MAX, 0.5, 2),
+                Err(BasisError::InvalidBasisIndex { .. })
+            ));
+            assert!(matches!(
+                ders_one_basis_fun(2, &knots, 0, 0.5, usize::MAX),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                basis_matrix_csr(&knots, usize::MAX, &[0.5], 0),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                hodograph_matrix_csr(&knots, usize::MAX, 0),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                find_span(usize::MAX, 2, 0.5, &knots),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                find_span(2, usize::MAX, 0.5, &knots),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            assert!(matches!(
+                BasisWorkspace::new(&knots, usize::MAX),
+                Err(BasisError::InvalidDerivativeOrder { .. })
+            ));
+            assert!(matches!(
+                BasisWorkspace::with_max_order(&knots, usize::MAX, 2),
+                Err(BasisError::InvalidRange { .. })
+            ));
+            let mut ws = BasisWorkspace::new(&knots, 2).unwrap();
+            assert!(matches!(
+                ws.basis_funs_into(usize::MAX, 0.5, &mut buf),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ws.ders_basis_funs_into(usize::MAX, 0.5, 2, &mut buf),
+                Err(BasisError::InvalidSpan { .. })
+            ));
+            assert!(matches!(
+                ws.ders_basis_funs_into(2, 0.5, usize::MAX, &mut buf),
+                Err(BasisError::InvalidDerivativeOrder { .. })
+            ));
+        }));
+        assert!(res.is_ok(), "unexpected panic on usize::MAX inputs");
     }
 }

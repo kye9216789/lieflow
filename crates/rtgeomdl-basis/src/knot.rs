@@ -167,7 +167,11 @@ pub fn generate_periodic(degree: usize, num_ctrlpts: usize) -> Result<Vec<f64>, 
 }
 
 pub fn is_clamped(knots: &[f64], degree: usize) -> bool {
-    if knots.len() < 2 * (degree + 1) {
+    let min_knots = match degree.checked_add(1).and_then(|v| v.checked_mul(2)) {
+        Some(v) => v,
+        None => return false,
+    };
+    if knots.len() < min_knots {
         return false;
     }
     let u0 = knots[0];
@@ -177,7 +181,11 @@ pub fn is_clamped(knots: &[f64], degree: usize) -> bool {
 }
 
 pub fn is_periodic_knots(knots: &[f64], degree: usize, tol: f64) -> bool {
-    if degree == 0 || !tol.is_finite() || tol < 0.0 || knots.len() < 2 * (degree + 1) {
+    let min_knots = match degree.checked_add(1).and_then(|v| v.checked_mul(2)) {
+        Some(v) => v,
+        None => return false,
+    };
+    if degree == 0 || !tol.is_finite() || tol < 0.0 || knots.len() < min_knots {
         return false;
     }
     if validate_non_decreasing(knots).is_err() {
@@ -348,9 +356,12 @@ pub fn approx_knots(
 
 pub fn greville_abscissae(degree: usize, knots: &[f64]) -> Result<Vec<f64>, BasisError> {
     validate_non_decreasing(knots)?;
-    if degree == 0 || knots.len() <= degree + 1 {
+    let min_knots = degree.checked_add(2).ok_or(BasisError::InvalidRange {
+        reason: "degree overflows knot vector length calculation",
+    })?;
+    if degree == 0 || knots.len() < min_knots {
         return Err(BasisError::InvalidKnotVectorLength {
-            expected: degree + 2,
+            expected: min_knots,
             actual: knots.len(),
         });
     }
