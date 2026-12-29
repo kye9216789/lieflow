@@ -148,6 +148,42 @@ impl SE3 {
     }
 
     #[inline]
+    pub fn lie_bracket_transpose(u: &[f64; 6], z: &[f64; 6]) -> [f64; 6] {
+        let rho_u = [u[0], u[1], u[2]];
+        let theta_u = [u[3], u[4], u[5]];
+        let z_rho = [z[0], z[1], z[2]];
+        let z_theta = [z[3], z[4], z[5]];
+        let out_rho = vec3_cross(&z_rho, &theta_u);
+        let zr_x_ru = vec3_cross(&z_rho, &rho_u);
+        let zt_x_tu = vec3_cross(&z_theta, &theta_u);
+        [
+            out_rho[0],
+            out_rho[1],
+            out_rho[2],
+            zr_x_ru[0] + zt_x_tu[0],
+            zr_x_ru[1] + zt_x_tu[1],
+            zr_x_ru[2] + zt_x_tu[2],
+        ]
+    }
+
+    #[inline]
+    pub fn adjoint_inv_transpose_apply(&self, z: &[f64; 6]) -> [f64; 6] {
+        let z_rho = [z[0], z[1], z[2]];
+        let z_theta = [z[3], z[4], z[5]];
+        let r_z_rho = self.rotation.act(&z_rho);
+        let r_z_theta = self.rotation.act(&z_theta);
+        let t_x_r_z_rho = vec3_cross(&self.translation, &r_z_rho);
+        [
+            r_z_rho[0],
+            r_z_rho[1],
+            r_z_rho[2],
+            r_z_theta[0] + t_x_r_z_rho[0],
+            r_z_theta[1] + t_x_r_z_rho[1],
+            r_z_theta[2] + t_x_r_z_rho[2],
+        ]
+    }
+
+    #[inline]
     pub(crate) fn adjoint_apply(&self, xi: &[f64; 6]) -> [f64; 6] {
         let rho = [xi[0], xi[1], xi[2]];
         let theta = [xi[3], xi[4], xi[5]];

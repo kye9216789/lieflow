@@ -213,6 +213,16 @@ impl SO3 {
         vec3_cross(a, b)
     }
 
+    #[inline]
+    pub fn lie_bracket_transpose(u: &[f64; 3], z: &[f64; 3]) -> [f64; 3] {
+        vec3_cross(z, u)
+    }
+
+    #[inline]
+    pub fn adjoint_inv_transpose_apply(&self, z: &[f64; 3]) -> [f64; 3] {
+        self.act(z)
+    }
+
     pub(crate) fn validated_norm_and_unit(omega: &[f64; 3]) -> Result<(f64, [f64; 3]), LieError> {
         if !vec3_all_finite(omega) {
             return Err(LieError::NonFiniteInput);

@@ -5,6 +5,7 @@ use rtgeomdl_basis::BasisError;
 use crate::error::LieError;
 
 pub(crate) const MAX_SPLINE_DERIV_ORDER: usize = 3;
+pub(crate) const MAX_CUM_DERIV_ORDER: usize = 4;
 pub(crate) const STACK_DEGREE_LIMIT: usize = 16;
 #[cfg(feature = "parallel")]
 pub(crate) const PARALLEL_BATCH_THRESHOLD: usize = 256;
@@ -20,24 +21,28 @@ pub struct SplineWorkspace<'a> {
 
 impl<'a> SplineWorkspace<'a> {
     pub fn new(knots: &'a [f64], degree: usize) -> Result<Self, LieError> {
+        Self::with_max_order_inner(knots, degree, MAX_SPLINE_DERIV_ORDER)
+    }
+
+    pub(crate) fn with_max_order_inner(
+        knots: &'a [f64],
+        degree: usize,
+        max_order: usize,
+    ) -> Result<Self, LieError> {
         if degree == 0 {
             return Err(LieError::InvalidDegree { degree });
         }
         let stride = degree
             .checked_add(1)
             .ok_or(LieError::InvalidDegree { degree })?;
-        let cum_len = (MAX_SPLINE_DERIV_ORDER + 1)
+        let cum_len = (max_order + 1)
             .checked_mul(stride)
             .ok_or(LieError::InvalidDegree { degree })?;
         let basis = BasisWorkspace::with_max_order(knots, degree, 0)?;
-        let (basis_lower, ders_lower_len) = if degree >= 2 {
+        let (basis_lower, ders_lower_len) = if degree >= 2 && max_order >= 1 {
             let lower_knots = &knots[1..knots.len() - 1];
-            let lower_ws = BasisWorkspace::with_max_order(
-                lower_knots,
-                degree - 1,
-                MAX_SPLINE_DERIV_ORDER - 1,
-            )?;
-            let len = MAX_SPLINE_DERIV_ORDER
+            let lower_ws = BasisWorkspace::with_max_order(lower_knots, degree - 1, max_order - 1)?;
+            let len = max_order
                 .checked_mul(degree)
                 .ok_or(LieError::InvalidDegree { degree })?;
             (Some(lower_ws), len)
@@ -71,6 +76,13 @@ impl<'a> SplineWorkspace<'a> {
         let ws_knots = self.basis.knots();
         (std::ptr::eq(ws_knots.as_ptr(), knots.as_ptr()) && ws_knots.len() == knots.len())
             || ws_knots == knots
+    }
+
+    #[inline]
+    #[cfg(feature = "diff")]
+    pub(crate) fn cum_slice(&self, max_order: usize) -> &[f64] {
+        let required = (max_order + 1) * (self.basis.degree() + 1);
+        &self.cum[..required]
     }
 
     pub(crate) fn eval_cumulative(
@@ -237,7 +249,11 @@ pub(crate) fn eval_cumulative_stack(
 
     let h = knots[span + 1] - knots[span];
     if !h.is_finite() || !(1e-30..=1e30).contains(&h) {
-        let mut ws = SplineWorkspace::new(knots, degree)?;
+        let mut ws = SplineWorkspace::with_max_order_inner(
+            knots,
+            degree,
+            max_order.max(MAX_SPLINE_DERIV_ORDER),
+        )?;
         let cum = ws.eval_cumulative(span, u, max_order)?;
         cum_out[..required].copy_from_slice(cum);
         return Ok(());
@@ -246,7 +262,7 @@ pub(crate) fn eval_cumulative_stack(
     let lower_knots = &knots[1..knots.len() - 1];
     let order_lo = max_order - 1;
     let lower_req = max_order * degree;
-    let mut ders_lower = [0.0; MAX_SPLINE_DERIV_ORDER * STACK_DEGREE_LIMIT];
+    let mut ders_lower = [0.0; MAX_CUM_DERIV_ORDER * STACK_DEGREE_LIMIT];
     ders_basis_funs_into(
         span - 1,
         u,

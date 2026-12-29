@@ -3,6 +3,8 @@ use std::cell::Cell;
 use std::hint::black_box;
 
 use lieflow_core::{SE3Jet, SE3Spline, SO3Jet, SO3Spline, Side, SE3, SO3};
+#[cfg(feature = "diff")]
+use lieflow_core::{SE3JetCotangent, SO3JetCotangent};
 
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
@@ -271,4 +273,201 @@ fn phase2_spline_evaluation_zero_allocations() {
         hi_allocs, 0,
         "degree {high_deg} workspace path: expected zero heap allocations, observed {hi_allocs}"
     );
+}
+
+#[cfg(feature = "diff")]
+#[test]
+fn phase3_diff_zero_allocations() {
+    let params = [0.0, 0.13, 0.25, 0.41, 0.5, 0.67, 0.85, 1.0];
+
+    for &degree in &[1usize, 2, 3, 4, 5, 18] {
+        let count = degree + 5;
+        let r_poses: Vec<SO3> = (0..count)
+            .map(|i| {
+                let f = i as f64 * 0.15;
+                SO3::exp(&[0.25 * f.sin(), -0.3 * f.cos(), 0.2 * f]).unwrap()
+            })
+            .collect();
+        let t_poses: Vec<SE3> = r_poses
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let f = i as f64 * 0.2;
+                SE3::from_rot_trans(r, [f, -0.4 * f, 0.25 * f]).unwrap()
+            })
+            .collect();
+
+        let so3_sp = SO3Spline::uniform_clamped(degree, r_poses).unwrap();
+        let se3_sp = SE3Spline::uniform_clamped(degree, t_poses).unwrap();
+        let mut ws_r = so3_sp.diff_workspace().unwrap();
+        let mut ws_t = se3_sp.diff_workspace().unwrap();
+
+        let d_ctrl_r: Vec<[f64; 3]> = (0..count)
+            .map(|i| [0.1 * (i as f64), -0.05, 0.08])
+            .collect();
+        let d_ctrl_t: Vec<[f64; 6]> = (0..count)
+            .map(|i| [0.1 * (i as f64), -0.05, 0.08, 0.04, -0.03, 0.02])
+            .collect();
+        let cot_r = SO3JetCotangent {
+            pose: [0.3, -0.2, 0.1],
+            vel: [0.2, 0.4, -0.1],
+            acc: [-0.1, 0.2, 0.3],
+            jerk: [0.1, -0.3, 0.2],
+        };
+        let cot_t = SE3JetCotangent {
+            pose: [0.3, -0.2, 0.1, 0.2, -0.1, 0.3],
+            vel: [0.2, 0.4, -0.1, -0.2, 0.1, 0.2],
+            acc: [-0.1, 0.2, 0.3, 0.1, 0.3, -0.2],
+            jerk: [0.1, -0.3, 0.2, 0.2, -0.2, 0.1],
+        };
+        let cots_r = [cot_r; 8];
+        let cots_t = [cot_t; 8];
+
+        let mut bar_active_r = vec![[0.0; 3]; degree + 1];
+        let mut bar_active_t = vec![[0.0; 6]; degree + 1];
+        let mut jac_active_r = vec![[[0.0; 3]; 3]; degree + 1];
+        let mut jac_active_t = vec![[[0.0; 6]; 6]; degree + 1];
+        let mut batch_bar_ctrl_r = vec![[0.0; 3]; count];
+        let mut batch_bar_ctrl_t = vec![[0.0; 6]; count];
+        let mut batch_bar_u_r = [0.0; 8];
+        let mut batch_bar_u_t = [0.0; 8];
+
+        let allocs = count_allocations(|| {
+            for &u in &params {
+                for order in 0..=3 {
+                    let _jvp_r = black_box(
+                        so3_sp
+                            .jvp_jet_with_workspace(
+                                u,
+                                order,
+                                Side::Right,
+                                &d_ctrl_r,
+                                0.7,
+                                &mut ws_r,
+                            )
+                            .unwrap(),
+                    );
+                    let _jvp_t = black_box(
+                        se3_sp
+                            .jvp_jet_with_workspace(
+                                u,
+                                order,
+                                Side::Right,
+                                &d_ctrl_t,
+                                0.7,
+                                &mut ws_t,
+                            )
+                            .unwrap(),
+                    );
+                    if degree <= 16 {
+                        let _jvp_rs = black_box(so3_sp.jvp_jet(u, order, &d_ctrl_r, 0.7).unwrap());
+                        let _jvp_ts = black_box(se3_sp.jvp_jet(u, order, &d_ctrl_t, 0.7).unwrap());
+                    }
+                    let _vjp_r = black_box(
+                        so3_sp
+                            .vjp_jet_active_with_workspace_into(
+                                u,
+                                order,
+                                Side::Right,
+                                &cot_r,
+                                &mut bar_active_r,
+                                &mut ws_r,
+                            )
+                            .unwrap(),
+                    );
+                    let _vjp_t = black_box(
+                        se3_sp
+                            .vjp_jet_active_with_workspace_into(
+                                u,
+                                order,
+                                Side::Right,
+                                &cot_t,
+                                &mut bar_active_t,
+                                &mut ws_t,
+                            )
+                            .unwrap(),
+                    );
+                    let _jj_r = black_box(
+                        so3_sp
+                            .jet_jacobians_active_with_workspace_into(
+                                u,
+                                order,
+                                Side::Right,
+                                &mut jac_active_r,
+                                &mut ws_r,
+                            )
+                            .unwrap(),
+                    );
+                    let _jj_t = black_box(
+                        se3_sp
+                            .jet_jacobians_active_with_workspace_into(
+                                u,
+                                order,
+                                Side::Right,
+                                &mut jac_active_t,
+                                &mut ws_t,
+                            )
+                            .unwrap(),
+                    );
+                }
+                let _pj_r = black_box(
+                    so3_sp
+                        .pose_jacobian_active_with_workspace_into(
+                            u,
+                            Side::Right,
+                            &mut jac_active_r,
+                            &mut ws_r,
+                        )
+                        .unwrap(),
+                );
+                let _pj_t = black_box(
+                    se3_sp
+                        .pose_jacobian_active_with_workspace_into(
+                            u,
+                            Side::Right,
+                            &mut jac_active_t,
+                            &mut ws_t,
+                        )
+                        .unwrap(),
+                );
+            }
+            for order in 0..=3 {
+                so3_sp
+                    .vjp_jets_batch_with_workspace_into(
+                        &params,
+                        order,
+                        &cots_r,
+                        &mut batch_bar_ctrl_r,
+                        &mut batch_bar_u_r,
+                        &mut ws_r,
+                    )
+                    .unwrap();
+                se3_sp
+                    .vjp_jets_batch_with_workspace_into(
+                        &params,
+                        order,
+                        &cots_t,
+                        &mut batch_bar_ctrl_t,
+                        &mut batch_bar_u_t,
+                        &mut ws_t,
+                    )
+                    .unwrap();
+            }
+            black_box((
+                &bar_active_r,
+                &bar_active_t,
+                &jac_active_r,
+                &jac_active_t,
+                &batch_bar_ctrl_r,
+                &batch_bar_ctrl_t,
+                &batch_bar_u_r,
+                &batch_bar_u_t,
+            ));
+        });
+
+        assert_eq!(
+            allocs, 0,
+            "diff degree {degree}: expected zero heap allocations, observed {allocs}"
+        );
+    }
 }

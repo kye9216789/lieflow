@@ -1,8 +1,14 @@
 use std::fs;
 use std::path::Path;
 
+#[cfg(all(feature = "diff", feature = "linalg"))]
+use lieflow_core::csr_to_faer_csc;
 use lieflow_core::{
     BasisError, LieError, SE3Jet, SE3Spline, SO3Jet, SO3Spline, Side, SplineWorkspace, SE3, SO3,
+};
+#[cfg(feature = "diff")]
+use lieflow_core::{
+    CsrMatrix, DiffWorkspace, SE3JetCotangent, SE3JetTangent, SO3JetCotangent, SO3JetTangent,
 };
 
 type Mat3 = [[f64; 3]; 3];
@@ -80,6 +86,8 @@ fn public_method_signatures_are_stable() {
     let _: fn(&SO3, &SO3) -> Result<Mat3, LieError> = SO3::jacobian_lminus_lhs;
     let _: fn(&SO3, &SO3) -> Result<Mat3, LieError> = SO3::jacobian_lminus_rhs;
     let _: fn(&[f64; 3], &[f64; 3]) -> [f64; 3] = SO3::lie_bracket;
+    let _: fn(&[f64; 3], &[f64; 3]) -> [f64; 3] = SO3::lie_bracket_transpose;
+    let _: fn(&SO3, &[f64; 3]) -> [f64; 3] = SO3::adjoint_inv_transpose_apply;
 
     let _: fn() -> SE3 = SE3::identity;
     let _: fn(SO3, [f64; 3]) -> Result<SE3, LieError> = SE3::from_rot_trans;
@@ -117,6 +125,8 @@ fn public_method_signatures_are_stable() {
     let _: fn(&SE3, &SE3) -> Result<Mat6, LieError> = SE3::jacobian_lminus_lhs;
     let _: fn(&SE3, &SE3) -> Result<Mat6, LieError> = SE3::jacobian_lminus_rhs;
     let _: fn(&[f64; 6], &[f64; 6]) -> [f64; 6] = SE3::lie_bracket;
+    let _: fn(&[f64; 6], &[f64; 6]) -> [f64; 6] = SE3::lie_bracket_transpose;
+    let _: fn(&SE3, &[f64; 6]) -> [f64; 6] = SE3::adjoint_inv_transpose_apply;
 
     let _: fn(BasisError) -> LieError = LieError::from;
 
@@ -181,4 +191,115 @@ fn public_method_signatures_are_stable() {
         SE3Spline::eval_jets_batch_into;
     let _: fn(&SE3Spline, &[f64], usize, &mut [SE3Jet], &mut SplineWorkspace<'_>) -> LieResult =
         SE3Spline::eval_jets_batch_with_workspace_into;
+
+    #[cfg(feature = "diff")]
+    {
+        type Vec3 = [f64; 3];
+        type Vec6 = [f64; 6];
+        type SO3JvpOut = Result<(SO3Jet, SO3JetTangent), LieError>;
+        type SE3JvpOut = Result<(SE3Jet, SE3JetTangent), LieError>;
+        type SO3VjpOut = Result<(SO3Jet, Vec<Vec3>, f64), LieError>;
+        type SE3VjpOut = Result<(SE3Jet, Vec<Vec6>, f64), LieError>;
+        type SO3VjpActOut = Result<(SO3Jet, usize, f64), LieError>;
+        type SE3VjpActOut = Result<(SE3Jet, usize, f64), LieError>;
+        type SO3PoseJacOut = Result<(SO3, usize, Vec3), LieError>;
+        type SO3JetJacOut = Result<(SO3Jet, usize, Vec3), LieError>;
+        type SE3PoseJacOut = Result<(SE3, usize, Vec6), LieError>;
+        type SE3JetJacOut = Result<(SE3Jet, usize, Vec6), LieError>;
+        type SO3VjpBatchFn =
+            fn(&SO3Spline, &[f64], usize, &[SO3JetCotangent], &mut [Vec3], &mut [f64]) -> LieResult;
+        type SO3VjpBatchWsFn = fn(
+            &SO3Spline,
+            &[f64],
+            usize,
+            &[SO3JetCotangent],
+            &mut [Vec3],
+            &mut [f64],
+            &mut DiffWorkspace<'_>,
+        ) -> LieResult;
+        type SE3VjpBatchFn =
+            fn(&SE3Spline, &[f64], usize, &[SE3JetCotangent], &mut [Vec6], &mut [f64]) -> LieResult;
+        type SE3VjpBatchWsFn = fn(
+            &SE3Spline,
+            &[f64],
+            usize,
+            &[SE3JetCotangent],
+            &mut [Vec6],
+            &mut [f64],
+            &mut DiffWorkspace<'_>,
+        ) -> LieResult;
+
+        fn assert_diff_workspace_signatures<'a>(_marker: &'a [f64]) {
+            let _: fn(&'a [f64], usize) -> Result<DiffWorkspace<'a>, LieError> =
+                DiffWorkspace::<'a>::new;
+            let _: fn(&DiffWorkspace<'a>) -> usize = DiffWorkspace::<'a>::degree;
+            let _: fn(&DiffWorkspace<'a>) -> &'a [f64] = DiffWorkspace::<'a>::knots;
+        }
+        assert_diff_workspace_signatures(&[]);
+
+        let _: fn(&SO3Spline) -> Result<DiffWorkspace<'_>, LieError> = SO3Spline::diff_workspace;
+        let _: fn(&SO3Spline, f64, usize, &[Vec3], f64) -> SO3JvpOut = SO3Spline::jvp_jet;
+        let _: fn(&SO3Spline, f64, usize, Side, &[Vec3], f64, &mut DiffWorkspace<'_>) -> SO3JvpOut =
+            SO3Spline::jvp_jet_with_workspace;
+        let _: fn(&SO3Spline, f64, usize, &SO3JetCotangent) -> SO3VjpOut = SO3Spline::vjp_jet;
+        let _: fn(
+            &SO3Spline,
+            f64,
+            usize,
+            Side,
+            &SO3JetCotangent,
+            &mut [Vec3],
+            &mut DiffWorkspace<'_>,
+        ) -> SO3VjpActOut = SO3Spline::vjp_jet_active_with_workspace_into;
+        let _: SO3VjpBatchFn = SO3Spline::vjp_jets_batch_into;
+        let _: SO3VjpBatchWsFn = SO3Spline::vjp_jets_batch_with_workspace_into;
+        let _: fn(&SO3Spline, f64, Side, &mut [Mat3], &mut DiffWorkspace<'_>) -> SO3PoseJacOut =
+            SO3Spline::pose_jacobian_active_with_workspace_into;
+        let _: fn(
+            &SO3Spline,
+            f64,
+            usize,
+            Side,
+            &mut [Mat3],
+            &mut DiffWorkspace<'_>,
+        ) -> SO3JetJacOut = SO3Spline::jet_jacobians_active_with_workspace_into;
+        let _: fn(&SO3Spline, &[f64]) -> Result<CsrMatrix, LieError> = SO3Spline::pose_jacobian_csr;
+        let _: fn(&SO3Spline, &[f64], usize) -> Result<CsrMatrix, LieError> =
+            SO3Spline::jet_jacobian_csr;
+
+        let _: fn(&SE3Spline) -> Result<DiffWorkspace<'_>, LieError> = SE3Spline::diff_workspace;
+        let _: fn(&SE3Spline, f64, usize, &[Vec6], f64) -> SE3JvpOut = SE3Spline::jvp_jet;
+        let _: fn(&SE3Spline, f64, usize, Side, &[Vec6], f64, &mut DiffWorkspace<'_>) -> SE3JvpOut =
+            SE3Spline::jvp_jet_with_workspace;
+        let _: fn(&SE3Spline, f64, usize, &SE3JetCotangent) -> SE3VjpOut = SE3Spline::vjp_jet;
+        let _: fn(
+            &SE3Spline,
+            f64,
+            usize,
+            Side,
+            &SE3JetCotangent,
+            &mut [Vec6],
+            &mut DiffWorkspace<'_>,
+        ) -> SE3VjpActOut = SE3Spline::vjp_jet_active_with_workspace_into;
+        let _: SE3VjpBatchFn = SE3Spline::vjp_jets_batch_into;
+        let _: SE3VjpBatchWsFn = SE3Spline::vjp_jets_batch_with_workspace_into;
+        let _: fn(&SE3Spline, f64, Side, &mut [Mat6], &mut DiffWorkspace<'_>) -> SE3PoseJacOut =
+            SE3Spline::pose_jacobian_active_with_workspace_into;
+        let _: fn(
+            &SE3Spline,
+            f64,
+            usize,
+            Side,
+            &mut [Mat6],
+            &mut DiffWorkspace<'_>,
+        ) -> SE3JetJacOut = SE3Spline::jet_jacobians_active_with_workspace_into;
+        let _: fn(&SE3Spline, &[f64]) -> Result<CsrMatrix, LieError> = SE3Spline::pose_jacobian_csr;
+        let _: fn(&SE3Spline, &[f64], usize) -> Result<CsrMatrix, LieError> =
+            SE3Spline::jet_jacobian_csr;
+    }
+
+    #[cfg(all(feature = "diff", feature = "linalg"))]
+    {
+        let _ = csr_to_faer_csc;
+    }
 }
