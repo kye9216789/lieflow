@@ -4,7 +4,8 @@ pub enum CudaError {
     Driver(String),
 }
 #[cfg(target_os = "linux")]
-pub fn launch(
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn launch(
     device: i32,
     stream: usize,
     config: [i32; 10],
@@ -54,7 +55,14 @@ pub fn launch(
     }
 }
 #[cfg(not(target_os = "linux"))]
-pub fn launch(_: i32, _: usize, _: [i32; 10], _: [usize; 11], _: &str) -> Result<(), CudaError> {
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn launch(
+    _: i32,
+    _: usize,
+    _: [i32; 10],
+    _: [usize; 11],
+    _: &str,
+) -> Result<(), CudaError> {
     Err(CudaError::Unavailable)
 }
 
@@ -62,7 +70,10 @@ pub fn launch(_: i32, _: usize, _: [i32; 10], _: [usize; 11], _: &str) -> Result
 #[test]
 fn prewarm_is_unavailable() {
     assert!(matches!(
-        launch(0, 0, [0; 10], [0; 11], ""),
+        unsafe { launch(0, 0, [0; 10], [0; 11], "") },
         Err(CudaError::Unavailable)
     ));
 }
+
+#[cfg(feature = "pyo3")]
+pub mod tensors;

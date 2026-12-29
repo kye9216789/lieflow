@@ -11,7 +11,7 @@ from lieflow.torch import (
 )
 
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or not hasattr(_core, "_cuda_launch"),
+    not torch.cuda.is_available() or not hasattr(_core, "_cuda_prewarm"),
     reason="CUDA build and GPU required",
 )
 F64 = torch.float64
@@ -258,3 +258,101 @@ def test_status_mask_and_shapes():
     assert torch.isfinite(gd).all() and gu[0] == 0
     with pytest.raises(ValueError):
         eval_se3_jets(3, k[:-1], b, d, u)
+
+
+@pytest.mark.parametrize(
+    "p,knots", [(2, [-1, 0, 0, 1, 1, 2, 3]), (3, [-3, -2, -1, 0, 1, 1, 2, 3, 4])]
+)
+@pytest.mark.parametrize("width", [3, 6])
+def test_repeated_right_endpoint(p, knots, width):
+    _, base, d, _ = case(width, p, n=len(knots) - p - 1)
+    data = torch.tensor(knots, dtype=F64), base, d, torch.ones(1, dtype=F64)
+    assert errors(run(data, p), run(data, p, device="cpu")).max() <= 1e-12
+
+
+def test_excess_multiplicity():
+    _, b, d, _ = case(n=5)
+    k = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 1], device="cuda", dtype=F64)
+    *_, status = eval_se3_jets(3, k, b.cuda(), d.cuda(), k[4:5], return_status=True)
+    assert status.item() & 2
+
+
+@pytest.mark.parametrize(
+    "fn,width", [(eval_so3_jets, 3), (eval_se3_jets, 6), (chronopath_se3_jets, 6)]
+)
+def test_unsupported_ad(fn, width):
+    k, b, d, u = (t.cuda() for t in case(width))
+    with pytest.raises(NotImplementedError):
+        torch.func.jvp(
+            lambda x, y: fn(3, k, b, x, y),
+            (d, u),
+            (torch.ones_like(d), torch.ones_like(u)),
+        )
+    d.requires_grad_()
+    u.requires_grad_()
+    loss = fn(3, k, b, d, u)[0].sum()
+    with pytest.raises(NotImplementedError):
+        torch.autograd.grad(loss, (d, u), create_graph=True)
+
+
+def test_empty_batch():
+    k, b, d, u = (t.cuda() for t in case(batch=0))
+    d.requires_grad_()
+    u.requires_grad_()
+    rot, trans, vel, acc, status = chronopath_se3_jets(
+        3, k, b, d, u, return_status=True
+    )
+    assert rot.shape == (0, 5, 3, 3) and trans.shape == (0, 5, 3)
+    assert vel.shape == acc.shape == (0, 5, 6) and status.item() == 0
+    gd, gu = torch.autograd.grad(rot.sum(), (d, u))
+    assert gd.shape == d.shape and gu.shape == u.shape
+
+
+def test_ffi_validation():
+    assert not hasattr(_core, "_cuda_launch")
+    k, b, d, u = (t.cuda() for t in case())
+    config = [2, 8, 5, 3, 3, 6, 1, 0, 1]
+    status = torch.zeros(1, device=d.device, dtype=torch.int32)
+    tensors = (
+        k,
+        b,
+        d,
+        u,
+        d.new_empty((2, 8, 7)),
+        d.new_empty((2, 7, 6)),
+        d.new_empty((2, 5, 34)),
+    )
+    undersized = d.clone()
+    undersized.untyped_storage().resize_(8)
+    for launch, extra in [
+        (_core._cuda_launch_forward_tensors, ()),
+        (
+            _core._cuda_launch_backward_tensors,
+            (torch.zeros_like(d), torch.empty_like(d), torch.empty_like(u)),
+        ),
+    ]:
+        buffers = (*tensors, *extra, status)
+        for i, bad in (
+            (0, k.cpu()),
+            (1, b.T),
+            (2, d.float()),
+            (2, undersized),
+            (5, d.flatten()[:84]),
+            (3, u[:1]),
+            (4, 0),
+            (len(buffers) - 1, status.float()),
+        ):
+            with pytest.raises(ValueError):
+                launch(
+                    d.device.index, config, (*buffers[:i], bad, *buffers[i + 1 :]), ""
+                )
+
+
+def test_opcheck():
+    k, b, d, u = (t.cuda() for t in case())
+    args = k, b.unsqueeze(0), d.requires_grad_(), u.requires_grad_(), 3, 3
+    torch.library.opcheck(torch.ops.lieflow.jets.default, args)
+    torch.library.opcheck(
+        torch.ops.lieflow.vjp.default,
+        (*args[:2], d.detach(), u.detach(), 3, 3, d.new_ones((2, 5, 34))),
+    )

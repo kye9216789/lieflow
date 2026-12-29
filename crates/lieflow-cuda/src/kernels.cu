@@ -132,7 +132,7 @@ TT D X<T> jrT(X<T> x, X<T> g, bool inverse = false) {
       db = 0;
       f = T(1. / 12) +
           z * (T(1. / 720) + z * (T(1. / 30240) + z * T(1. / 1209600)));
-      df = h * (T(1. / 360) + z * (T(1. / 7560) + z * T(1. / 200000)));
+      df = h * (T(1. / 360) + z * (T(1. / 7560) + z * T(1. / 201600)));
     } else {
       b = T(.5) + z * (T(-1. / 24) + z * (T(1. / 720) - z * T(1. / 40320)));
       f = T(1. / 6) +
@@ -256,7 +256,8 @@ template <class T, bool back> D void samples(Config c, Buffers<T> b, int i) {
   }
   bool valid = u >= k[c.p] && u <= k[c.n] && k[c.p] < k[c.n];
   for (int j = 0; j < c.n + c.p + 1; j++)
-    valid = valid && isfinite(k[j]) && (!j || k[j] >= k[j - 1]);
+    valid = valid && isfinite(k[j]) && (!j || k[j] >= k[j - 1]) &&
+            (j >= c.n || k[j + c.p + 1] > k[j]);
   if (!valid) {
     atomicOr(b.status, 2u);
     if (back)
@@ -269,7 +270,7 @@ template <class T, bool back> D void samples(Config c, Buffers<T> b, int i) {
   int low = c.p, high = c.n;
   while (low + 1 < high) {
     int mid = (low + high) / 2;
-    if (k[mid] <= u)
+    if (k[mid] < u || (k[mid] == u && u != k[c.n]))
       low = mid;
     else
       high = mid;

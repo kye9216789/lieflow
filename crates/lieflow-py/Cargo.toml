@@ -19,4 +19,4 @@ numpy = { workspace = true }
 lieflow-cuda = { path = "../lieflow-cuda", optional = true }
 
 [features]
-cuda = ["dep:lieflow-cuda"]
+cuda = ["dep:lieflow-cuda", "lieflow-cuda/pyo3"]

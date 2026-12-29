@@ -13,7 +13,7 @@ static Cache cache[64];
 static void *driver, *rtc;
 #define API(lib, name, ...)                                                    \
   static int (*name)(__VA_ARGS__);                                             \
-  if (!name && !(name = dlsym(lib, #name))) {                                  \
+  if (!name && !(*(void **)(&name) = dlsym(lib, #name))) {                     \
     snprintf(error, 4096, "missing %s", #name);                                \
     return 1;                                                                  \
   }
@@ -28,13 +28,19 @@ static void *driver, *rtc;
 
 static int compile(Cache *entry, const char *src, const char *path,
                    char *error) {
-  const char *names[] = {"libnvrtc.so.13",        "libnvrtc.so.12",
-                         "libnvrtc.so",           "libnvrtc.so.11.2",
-                         getenv("LIEFLOW_NVRTC"), path};
-  for (int pass = 0; pass < 2; pass++)
-    for (int i = 0; i < 6 && !rtc; i++)
-      if (names[i] && *names[i])
-        rtc = dlopen(names[i], RTLD_NOW | (pass ? 0 : RTLD_NOLOAD));
+  const char *override = getenv("LIEFLOW_NVRTC");
+  const char *names[] = {override,      "libnvrtc.so.13",   "libnvrtc.so.12",
+                         "libnvrtc.so", "libnvrtc.so.11.2", path};
+  for (int i = 0; i < 6 && !rtc; i++) {
+    if (!names[i] || !*names[i])
+      continue;
+    rtc = dlopen(names[i], RTLD_NOW | RTLD_NOLOAD);
+    if (!rtc && i == 0)
+      rtc = dlopen(names[i], RTLD_NOW);
+  }
+  for (int i = 1; i < 6 && !rtc; i++)
+    if (names[i] && *names[i])
+      rtc = dlopen(names[i], RTLD_NOW);
   if (!rtc) {
     snprintf(error, 4096, "set LIEFLOW_NVRTC to libnvrtc.so path");
     return 1;
@@ -145,6 +151,16 @@ int lf_launch(int device, uintptr_t stream, const int *c,
       (m && batch > INT32_MAX / 64 / m)) {
     snprintf(error, 4096, "invalid CUDA dimensions");
     return 1;
+  }
+  for (int i = 0; i < 11; i++) {
+    if (!c[9] && i >= 7 && i <= 9)
+      continue;
+    if (!m && (i == 3 || i == 6 || i == 9))
+      continue;
+    if (!buffers[i]) {
+      snprintf(error, 4096, "missing CUDA buffer %d", i);
+      return 1;
+    }
   }
   void *args[] = {(void *)c, (void *)buffers};
   int sizes[] = {batch * n, batch * (n - 1), batch * m, batch * m, batch * n};

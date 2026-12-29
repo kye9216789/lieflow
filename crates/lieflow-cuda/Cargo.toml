@@ -5,3 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[dependencies]
+pyo3 = { workspace = true, optional = true }
+
+[features]
+pyo3 = ["dep:pyo3"]

@@ -293,21 +293,18 @@ def _nvrtc_path() -> str:
     return ""
 
 
-_NVRTC = _nvrtc_path() if hasattr(_core, "_cuda_launch") else ""
+_NVRTC = _nvrtc_path() if hasattr(_core, "_cuda_prewarm") else ""
 
 
 def cuda_prewarm(device: int | str | torch.device = 0) -> None:
-    if not hasattr(_core, "_cuda_launch"):
+    if not hasattr(_core, "_cuda_prewarm"):
         raise RuntimeError("Rebuild lieflow-py with --features cuda")
     with torch.cuda.device(device):
-        stream = torch.cuda.current_stream()
-        _core._cuda_launch(
-            torch.cuda.current_device(), stream.cuda_stream, [0] * 10, [0] * 11, _NVRTC
-        )
+        _core._cuda_prewarm(torch.cuda.current_stream().device.index, _NVRTC)
 
 
 def _launch(k, b, d, u, p, order, bar=None):
-    if not hasattr(_core, "_cuda_launch"):
+    if not hasattr(_core, "_cuda_prewarm"):
         raise RuntimeError("Rebuild lieflow-py with --features cuda")
     batch, n, width = d.shape
     m = u.shape[1]
@@ -347,33 +344,30 @@ def _launch(k, b, d, u, p, order, bar=None):
         eta = torch.zeros_like(d)
         gd = torch.empty_like(d)
         gu = torch.empty_like(u)
-    with torch.cuda.device(d.device):
-        stream = torch.cuda.current_stream(d.device)
-        _core._cuda_launch(
-            d.device.index,
-            stream.cuda_stream,
-            [
-                batch,
-                n,
-                m,
-                p,
-                order,
-                width,
-                int(k.size(0) > 1),
-                int(b.size(0) > 1),
-                int(d.dtype == torch.float64),
-                int(bar is not None),
-            ],
-            [
-                t.data_ptr() if t is not None else 0
-                for t in (k, b, d, u, ctrl, omega, out, eta, gd, gu, status)
-            ],
-            _NVRTC,
-        )
+    if batch:
+        config = [
+            batch,
+            n,
+            m,
+            p,
+            order,
+            width,
+            int(k.size(0) > 1),
+            int(b.size(0) > 1),
+            int(d.dtype == torch.float64),
+        ]
+        tensors = (k, b, d, u, ctrl, omega, out)
+        if bar is None:
+            launch = _core._cuda_launch_forward_tensors
+        else:
+            launch = _core._cuda_launch_backward_tensors
+            tensors += (eta, gd, gu)
+        with torch.cuda.device(d.device):
+            launch(d.device.index, config, (*tensors, status.view(torch.int32)), _NVRTC)
     return (out, status) if bar is None else (gd, gu, status)
 
 
-if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_launch"):
+if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
 
     @torch.library.custom_op("lieflow::jets", mutates_args=(), device_types="cuda")
     def _jets(
@@ -416,6 +410,10 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_launch"):
         ctx.mark_non_differentiable(output[1])
 
     def _backward(ctx, bar, _status):
+        if torch.is_grad_enabled():
+            raise NotImplementedError(
+                "Second-order differentiation (create_graph=True) is not supported"
+            )
         gd, gu, _ = _vjp(*ctx.saved_tensors, ctx.p, ctx.order, bar)
         return None, None, gd, gu, None, None
 
@@ -449,6 +447,13 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
         not isinstance(t, torch.Tensor) or t.device != d.device for t in (b, k, u)
     ):
         raise ValueError("All CUDA inputs must reside on the same device")
+    if d.is_cuda and any(
+        torch.autograd.forward_ad.unpack_dual(t).tangent is not None
+        for t in (d, u, k, b)
+    ):
+        raise NotImplementedError(
+            "Forward-mode differentiation is not supported for CUDA jets"
+        )
     k, b, u = torch.as_tensor(k), torch.as_tensor(b), torch.as_tensor(u)
     if not single and u.ndim not in (1, 2):
         raise ValueError("Expected shared [M] or independent [B,M] queries")
@@ -466,7 +471,7 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
     if k.ndim == 1:
         k = k.unsqueeze(0)
     if (
-        not batch
+        (not batch and not d.is_cuda)
         or b.ndim != 3
         or b.shape[0] not in (1, batch)
         or b.shape[1:] != (n, width + 1)
@@ -476,7 +481,7 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False):
     ):
         raise ValueError("Invalid base or knot shape")
     if d.is_cuda:
-        if not hasattr(_core, "_cuda_launch") or not hasattr(
+        if not hasattr(_core, "_cuda_prewarm") or not hasattr(
             torch.library, "custom_op"
         ):
             raise RuntimeError(
