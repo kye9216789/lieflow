@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["parallel", "diff"]
@@ -19,3 +20,7 @@ faer = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
+
+[[bench]]
+name = "core_suite"
+harness = false

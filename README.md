@@ -1,0 +1,177 @@
+# lieflow
+
+Pure-Rust Lie group cumulative B-splines and analytic differentiation on $\mathrm{SO}(3)$ and $\mathrm{SE}(3)$, with zero-allocation CPU hot paths, Python/NumPy/PyTorch/JAX bindings, and WebAssembly support.
+
+## Ecosystem Position
+
+`lieflow` sits between B-spline geometry and time-optimal robotics trajectory generation:
+
+```text
+rtgeomdl  ──►  lieflow  ──►  chronopath
+(B-spline      (SO(3)/SE(3)   (time-optimal path
+ basis &        cumulative     parameterization &
+ knots)         jets & AD)     control)
+```
+
+- **`rtgeomdl`** supplies exact B-spline basis evaluation, knot vectors, and CSR sparse matrix primitives (currently vendored as a temporary drop-in crate `crates/rtgeomdl-basis` until upstream `rtgeomdl` is published).
+- **`lieflow`** lifts cumulative B-splines onto $\mathrm{SO}(3)$ and $\mathrm{SE}(3)$, providing arbitrary-degree position/velocity/acceleration/jerk jets, forward-mode JVP, reverse-mode VJP, and sparse CSR control-pose Jacobians.
+- **`chronopath`** consumes geometric $\mathrm{SE}(3)$ jets $(R(s), p(s), \xi_s, \xi_{ss})$ via `lieflow.torch.chronopath_se3_jets` and `lieflow.jax.chronopath_se3_jets` for differentiable trajectory optimization and control.
+
+## Mathematical Foundation
+
+- **Lie group conventions (Solà, Deray & Atchuthan, 2018):** Right-trivialized body-frame tangent velocities $\xi = (v, \omega) \in \mathbb{R}^6$, exact `exp`/`log`, left and right Jacobians ($J_l$, $J_r$) and their inverses, `rplus`/`rminus`, `lplus`/`lminus`, adjoint maps, and Lie brackets.
+- **Cumulative B-splines (Sommer et al., CVPR 2020):** On knot span $i$ with degree $p$, control poses $T_{i-p}, \dots, T_i$, and relative twists $\Omega_j = \log(T_{i-p+j-1}^{-1} T_{i-p+j})$:
+  $$T(u) = T_{i-p} \prod_{j=1}^{p} \exp\!\bigl(\tilde{B}_j(u)\,\Omega_j\bigr)$$
+- **Exact telescoping cumulative derivatives:** Cumulative basis derivatives $\tilde{B}_j^{(r)}(u)$ ($r \le 4$) are computed analytically via lower-degree B-spline basis derivatives without finite differences, propagating exact body-frame velocity, acceleration, and jerk jets alongside moving-time ($u$) and control-pose tangent derivatives.
+- **Singularity-safe numerics:**
+  - Small-angle regimes ($\theta < 1.6\text{ rad}$) use degree-11/14 Horner Taylor expansions with full IEEE-754 `f64` precision.
+  - Near $\theta = \pi$, $J_l^{-1}$ uses the half-angle form $\frac{\theta}{2}\cot(\frac{\theta}{2})$ rather than $\frac{1 - \cos\theta}{\sin\theta}$, eliminating removable $0/0$ cancellation at $\pi$ while explicitly guarding true $2\pi k$ Jacobian singularities (`LieError::JacobianSingularity`).
+
+## Workspace Crate Map
+
+| Crate / Path | Role | Dependencies / Constraints |
+|---|---|---|
+| [`crates/lieflow-core`](crates/lieflow-core) | Pure-Rust CPU core (`SO3`, `SE3`, splines, `diff`, `parallel`, `linalg`) | `#![forbid(unsafe_code)]`, MSRV 1.86, zero-alloc workspace APIs |
+| [`crates/rtgeomdl-basis`](crates/rtgeomdl-basis) | Temporary drop-in B-spline basis, knot, and CSR crate | `#![forbid(unsafe_code)]`, optional `exact-recovery` |
+| [`crates/lieflow-py`](crates/lieflow-py) + [`python/lieflow`](python/lieflow) | PyO3/maturin extension (`lieflow._core`) + NumPy, PyTorch, JAX autograd | `pyo3`, `numpy`, optional `torch` / `jax` |
+| [`crates/lieflow-wasm`](crates/lieflow-wasm) | Pure-CPU WebAssembly bindings (`wasm32-unknown-unknown`) | `#![forbid(unsafe_code)]`, no `rayon`/`faer` |
+
+## Quick Start
+
+### Rust
+
+```rust
+use lieflow_core::{SE3JetCotangent, SE3Spline, Side, SE3, SO3};
+
+let poses: Vec<SE3> = (0..16)
+    .map(|i| {
+        let t = i as f64 * 0.15;
+        let rot = SO3::exp(&[0.2 * t.sin(), -0.15 * t.cos(), 0.1 * t]).unwrap();
+        SE3::from_rot_trans(rot, [t, 0.3 * t.sin(), 0.0]).unwrap()
+    })
+    .collect();
+
+let spline = SE3Spline::uniform_open(3, poses, 0.1, 0.0).unwrap();
+let (u_min, u_max) = spline.domain();
+let u = 0.5 * (u_min + u_max);
+
+let mut ws = spline.workspace().unwrap();
+let jet = spline.eval_jet_with_workspace(u, 2, Side::Right, &mut ws).unwrap();
+let _spatial_vel = jet.spatial_vel();
+
+let us = [u_min + 0.1, u, u_max - 0.1];
+let cots = [SE3JetCotangent {
+    pose: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    vel: [0.0; 6],
+    acc: [0.0; 6],
+    jerk: [0.0; 6],
+}; 3];
+let mut bar_ctrl = vec![[0.0; 6]; spline.num_control_poses()];
+let mut bar_u = [0.0; 3];
+spline.vjp_jets_batch_into(&us, 2, &cots, &mut bar_ctrl, &mut bar_u).unwrap();
+
+let jac_csr = spline.jet_jacobian_csr(&us, 2).unwrap();
+assert_eq!(jac_csr.ncols, 6 * spline.num_control_poses());
+```
+
+### Python (NumPy, PyTorch, JAX)
+
+```python
+import numpy as np
+import lieflow
+
+N = 16
+t = np.linspace(0.0, 1.5, N)
+xi = np.stack([t, 0.3 * np.sin(t), np.zeros(N), 0.2 * np.sin(t), -0.15 * np.cos(t), 0.1 * t], axis=-1)
+ctrl = lieflow.se3_exp(xi)
+
+spline = lieflow.SE3Spline.uniform_open(degree=3, control_poses=ctrl, dt=0.1, t0=0.0)
+u_min, u_max = spline.domain
+u = np.linspace(u_min + 0.05, u_max - 0.05, 64)
+qt, rot, trans, vel, acc, jerk = spline.eval_jets(u, max_order=2)
+data, indices, indptr, nrows, ncols = spline.jet_jacobian_csr(u, order=2)
+```
+
+PyTorch differentiable `chronopath` jets (reverse-mode VJP & forward-mode JVP):
+
+```python
+import torch
+from lieflow.torch import chronopath_se3_jets
+
+knots = torch.tensor(spline.knots, dtype=torch.float64)
+base_ctrl = torch.tensor(ctrl, dtype=torch.float64)
+delta_ctrl = torch.zeros((N, 6), dtype=torch.float64, requires_grad=True)
+params = torch.tensor(u, dtype=torch.float64, requires_grad=True)
+
+rot, trans, xi_s, xi_ss = chronopath_se3_jets(3, knots, base_ctrl, delta_ctrl, params)
+loss = (trans**2).sum() + (xi_s**2).sum() + (xi_ss**2).sum()
+loss.backward()
+```
+
+JAX differentiable `chronopath` jets (`jit` / `grad` / `vmap`, `float32` & `float64`):
+
+```python
+import jax
+import jax.numpy as jnp
+from lieflow.jax import chronopath_se3_jets
+
+def loss_fn(delta_ctrl, params):
+    rot, trans, xi_s, xi_ss = chronopath_se3_jets(
+        3, jnp.asarray(spline.knots), jnp.asarray(ctrl), delta_ctrl, params
+    )
+    return jnp.sum(trans**2) + jnp.sum(xi_s**2) + jnp.sum(xi_ss**2)
+
+grad_delta, grad_u = jax.grad(loss_fn, argnums=(0, 1))(
+    jnp.zeros((N, 6)), jnp.asarray(u)
+)
+```
+
+## Benchmarks (Apple M1 Pro, `criterion 0.8.2`)
+
+Measured on Apple M1 Pro (10-core: 8P + 2E, `arm64`), Rust `1.90.0`, release profile (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`), `cargo bench -p lieflow-core --bench core_suite -- --warm-up-time 1 --measurement-time 2 --sample-size 30` (64 control poses, `uniform_open` knots).
+
+### Lie Group Primitives (`f64`, median latency)
+
+| Operation | `SO3` small (`0.05`) | `SO3` general (`1.2`) | `SO3` near-$\pi$ (`3.1`) | `SE3` small (`0.05`) | `SE3` general (`1.2`) | `SE3` near-$\pi$ (`3.1`) |
+|---|---:|---:|---:|---:|---:|---:|
+| `exp` | 19.5 ns | 19.1 ns | 19.4 ns | 46.3 ns | 47.3 ns | 53.6 ns |
+| `log` | 8.3 ns | 10.2 ns | 9.0 ns | 49.1 ns | 51.4 ns | 65.6 ns |
+| `left_jacobian` | 26.6 ns | 26.8 ns | 28.9 ns | 103.2 ns | 103.2 ns | 110.3 ns |
+| `left_jacobian_inv` | 30.6 ns | 30.8 ns | 29.5 ns | 117.1 ns | 117.1 ns | 118.0 ns |
+
+### Single-Sample Spline & Analytic Diff (Zero-Alloc Reused Workspace, Median)
+
+| Workload (`N = 64`) | `SO3` $p=3$ | `SO3` $p=5$ | `SE3` $p=3$ | `SE3` $p=5$ |
+|---|---:|---:|---:|---:|
+| `eval_with_workspace` | 157.2 ns | 272.6 ns | 277.4 ns | 471.2 ns |
+| `eval_jet_with_workspace` (`ord = 0 / 1 / 2 / 3`) | 182 / 213 / 263 / 340 ns | 308 / 362 / 444 / 586 ns | 275 / 367 / 409 / 555 ns | 465 / 560 / 645 / 776 ns |
+| `jvp_jet_with_workspace` (`ord = 2`) | 562.1 ns | 904.0 ns | 1.62 µs | 2.59 µs |
+| `vjp_jet_active_with_workspace_into` (`ord = 2`) | 596.2 ns | 943.9 ns | 1.65 µs | 2.71 µs |
+| `pose_jacobian_active_with_workspace_into` | 551.1 ns | 837.0 ns | 1.86 µs | 3.02 µs |
+| `jet_jacobians_active_with_workspace_into` (`ord = 2`) | 817.1 ns | 1.32 µs | 2.96 µs | 4.77 µs |
+
+### Batch Throughput & Sparse CSR Assembly (`ord = 2`, Median)
+
+| Workload | $M = 64$ | $M = 256$ | $M = 1024$ | $M = 4096$ | Peak Throughput |
+|---|---:|---:|---:|---:|---:|
+| `SO3` $p=3$ eval serial / Rayon | 20.3 / 20.8 µs | 73.2 / 62.9 µs | 285.8 / 90.3 µs | 1.104 ms / 195.8 µs | **20.92 M/s** (5.6×) |
+| `SE3` $p=3$ eval serial / Rayon | 27.5 / 28.9 µs | 103.9 / 74.6 µs | 411.2 / 129.6 µs | 1.601 ms / 294.6 µs | **13.90 M/s** (5.4×) |
+| `SO3` $p=5$ eval serial / Rayon | 33.8 / 35.3 µs | 122.0 / 80.0 µs | 459.8 / 131.8 µs | 1.800 ms / 353.5 µs | **11.59 M/s** (5.1×) |
+| `SE3` $p=5$ eval serial / Rayon | 45.4 / 46.8 µs | 170.7 / 96.0 µs | 692.0 / 179.9 µs | 2.658 ms / 468.7 µs | **8.74 M/s** (5.7×) |
+| `SO3` $p=3$ VJP serial / Rayon | 40.2 / 40.2 µs | 152.0 / 120.6 µs | 1.192 ms / 213.0 µs | 4.740 ms / 524.7 µs | **7.81 M/s** (9.0×) |
+| `SE3` $p=3$ VJP serial / Rayon | 108.2 / 109.6 µs | 445.7 / 209.4 µs | 3.419 ms / 363.9 µs | 13.619 ms / 1.166 ms | **3.51 M/s** (11.7×) |
+| `SO3` $p=3$ CSR (`pose` / `jet ord=2`) | — | 212.7 / 243.3 µs | 629.6 / 941.2 µs | — | 1.63 / 1.09 M/s |
+| `SE3` $p=3$ CSR (`pose` / `jet ord=2`) | — | 580.3 / 964.0 µs | 2.278 / 3.415 ms | — | 0.45 / 0.30 M/s |
+
+See [`docs/gpu-backend-design.md`](docs/gpu-backend-design.md) for the benchmark-grounded GPU/MPS backend roadmap (CUDA NVRTC, Metal/MPS, CUDA Graph-safe PyTorch ops, and JAX XLA FFI v1).
+
+## Verification Guarantees
+
+- **Zero unsafe code:** `#![forbid(unsafe_code)]` enforced across every crate entrypoint by `scripts/check_source.py`.
+- **Zero-allocation hot paths:** Verified by a custom counting global allocator (`crates/lieflow-core/tests/alloc_count.rs`) across Lie primitives, spline evaluation, and analytic differentiation.
+- **Analytic derivative accuracy:** Central $O(h^2)$ finite-difference checks across clamped, open, and non-uniform knots, plus JVP/VJP adjoint inner-product symmetry and `torch.autograd.gradcheck` / JAX finite-difference checks.
+- **Portability & supply chain:** CI enforces Rust 1.86 MSRV, `wasm32-unknown-unknown` builds, strict internal module layering (`scripts/check_layers.py`), `cargo deny check`, and zero-skip isolated NumPy/PyTorch/JAX test suites.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
