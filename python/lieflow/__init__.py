@@ -328,7 +328,7 @@ def fit_so3_lsq(
     step_tol: float = 1e-12,
     rel_cost_tol: float = 1e-12,
 ) -> FitResult[SO3Spline]:
-    knots_arr = _as_f64_c_array(knots)
+    knots_arr = _copy_readonly_f64(knots)
     params_arr = _as_f64_c_array(params)
     targets_arr = _as_f64_c_array(target_poses)
     if knots_arr.ndim != 1 or params_arr.ndim != 1 or targets_arr.ndim != 2:
@@ -388,7 +388,7 @@ def fit_se3_lsq(
     step_tol: float = 1e-12,
     rel_cost_tol: float = 1e-12,
 ) -> FitResult[SE3Spline]:
-    knots_arr = _as_f64_c_array(knots)
+    knots_arr = _copy_readonly_f64(knots)
     params_arr = _as_f64_c_array(params)
     targets_arr = _as_f64_c_array(target_poses)
     if knots_arr.ndim != 1 or params_arr.ndim != 1 or targets_arr.ndim != 2:

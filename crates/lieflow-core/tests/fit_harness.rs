@@ -205,6 +205,15 @@ fn so3_exact_recovery_clamped_open_nonuniform() {
                 .map(|p| p.rplus(&rng.vec3(0.18)).unwrap())
                 .collect();
 
+            let opts = if label == "open" || degree >= 4 {
+                FitOptions {
+                    grad_tol: 1e-13,
+                    ..FitOptions::default()
+                }
+            } else {
+                FitOptions::default()
+            };
+
             let res = SO3Spline::fit_lsq(
                 degree,
                 gt.knots().to_vec(),
@@ -212,7 +221,7 @@ fn so3_exact_recovery_clamped_open_nonuniform() {
                 &targets,
                 Some(&perturbed),
                 None,
-                FitOptions::default(),
+                opts,
             )
             .unwrap();
 
@@ -289,6 +298,15 @@ fn se3_exact_recovery_clamped_open_nonuniform() {
                 .map(|p| p.rplus(&rng.vec6(0.25, 0.16)).unwrap())
                 .collect();
 
+            let opts = if label == "open" || degree >= 4 {
+                FitOptions {
+                    grad_tol: 1e-13,
+                    ..FitOptions::default()
+                }
+            } else {
+                FitOptions::default()
+            };
+
             let res = SE3Spline::fit_lsq(
                 degree,
                 gt.knots().to_vec(),
@@ -296,7 +314,7 @@ fn se3_exact_recovery_clamped_open_nonuniform() {
                 &targets,
                 Some(&perturbed),
                 None,
-                FitOptions::default(),
+                opts,
             )
             .unwrap();
 
@@ -1037,4 +1055,93 @@ fn fit_adversarial_and_error_cases() {
     assert!(res_under.converged);
     assert!(res_under.grad_norm <= 1e-10);
     assert!(res_under.final_cost.is_finite());
+}
+
+#[test]
+fn convergence_flags_on_damping_stall_and_exact_one_step() {
+    let knots = vec![0.0, 0.0, 1.0, 1.0];
+    let params = [0.0, 1.0];
+
+    let so3_init = [SO3::identity(), SO3::identity()];
+    let so3_targets = [SO3::exp(&[0.5, 0.0, 0.0]).unwrap(), SO3::identity()];
+
+    let so3_stall = SO3Spline::fit_lsq(
+        1,
+        knots.clone(),
+        &params,
+        &so3_targets,
+        Some(&so3_init),
+        None,
+        FitOptions {
+            initial_damping: 1e12,
+            rel_cost_tol: 0.0,
+            ..FitOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!so3_stall.converged);
+    assert!(so3_stall.grad_norm > 0.4);
+    assert!((so3_stall.final_cost - 0.125).abs() < 1e-12);
+
+    let so3_one_step = SO3Spline::fit_lsq(
+        1,
+        knots.clone(),
+        &params,
+        &so3_targets,
+        Some(&so3_init),
+        None,
+        FitOptions {
+            initial_damping: 0.0,
+            max_iters: 1,
+            ..FitOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(so3_one_step.converged);
+    assert_eq!(so3_one_step.iterations, 1);
+    assert!(so3_one_step.final_cost <= 1e-28);
+    assert!(so3_one_step.grad_norm <= 1e-14);
+
+    let se3_init = [SE3::identity(), SE3::identity()];
+    let se3_targets = [
+        SE3::exp(&[0.5, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap(),
+        SE3::identity(),
+    ];
+
+    let se3_stall = SE3Spline::fit_lsq(
+        1,
+        knots.clone(),
+        &params,
+        &se3_targets,
+        Some(&se3_init),
+        None,
+        FitOptions {
+            initial_damping: 1e12,
+            rel_cost_tol: 0.0,
+            ..FitOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!se3_stall.converged);
+    assert!(se3_stall.grad_norm > 0.4);
+    assert!((se3_stall.final_cost - 0.125).abs() < 1e-12);
+
+    let se3_one_step = SE3Spline::fit_lsq(
+        1,
+        knots,
+        &params,
+        &se3_targets,
+        Some(&se3_init),
+        None,
+        FitOptions {
+            initial_damping: 0.0,
+            max_iters: 1,
+            ..FitOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(se3_one_step.converged);
+    assert_eq!(se3_one_step.iterations, 1);
+    assert!(se3_one_step.final_cost <= 1e-28);
+    assert!(se3_one_step.grad_norm <= 1e-14);
 }

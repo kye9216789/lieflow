@@ -102,9 +102,21 @@ pub fn fit_so3_lsq<'py>(
                 options,
             )?;
             let n_ctrl = res.spline.num_control_poses();
-            let mut ctrl_flat = try_with_capacity(checked_mul_len(n_ctrl, 4)?)?;
+            let total_elems = checked_mul_len(n_ctrl, 4)?;
+            let mut ctrl_flat = try_with_capacity(total_elems)?;
             for pose in res.spline.control_poses() {
                 ctrl_flat.extend_from_slice(&pose.quaternion());
+            }
+            if let Some(init_flat) = init_owned.as_deref() {
+                let start_elems = pin_start * 4;
+                if start_elems > 0 {
+                    ctrl_flat[..start_elems].copy_from_slice(&init_flat[..start_elems]);
+                }
+                let end_elems = pin_end * 4;
+                if end_elems > 0 {
+                    ctrl_flat[total_elems - end_elems..total_elems]
+                        .copy_from_slice(&init_flat[total_elems - end_elems..total_elems]);
+                }
             }
             Ok(FitBuffers {
                 ctrl_flat,
@@ -212,10 +224,22 @@ pub fn fit_se3_lsq<'py>(
                 options,
             )?;
             let n_ctrl = res.spline.num_control_poses();
-            let mut ctrl_flat = try_with_capacity(checked_mul_len(n_ctrl, 7)?)?;
+            let total_elems = checked_mul_len(n_ctrl, 7)?;
+            let mut ctrl_flat = try_with_capacity(total_elems)?;
             for pose in res.spline.control_poses() {
                 ctrl_flat.extend_from_slice(&pose.rotation().quaternion());
                 ctrl_flat.extend_from_slice(&pose.translation());
+            }
+            if let Some(init_flat) = init_owned.as_deref() {
+                let start_elems = pin_start * 7;
+                if start_elems > 0 {
+                    ctrl_flat[..start_elems].copy_from_slice(&init_flat[..start_elems]);
+                }
+                let end_elems = pin_end * 7;
+                if end_elems > 0 {
+                    ctrl_flat[total_elems - end_elems..total_elems]
+                        .copy_from_slice(&init_flat[total_elems - end_elems..total_elems]);
+                }
             }
             Ok(FitBuffers {
                 ctrl_flat,

@@ -18,6 +18,7 @@ const MAX_DAMPING: f64 = 1e12;
 const INITIAL_FALLBACK_DAMPING: f64 = 1e-12;
 const DAMPING_DOWN_FACTOR: f64 = 3.0;
 const DAMPING_UP_FACTOR: f64 = 5.0;
+const LOW_DAMPING_THRESHOLD: f64 = 1.0;
 const ULP_FLOOR_MULTIPLIER: f64 = 8.0;
 const ULP_FLOOR_STEP_BOUND: f64 = 1e-3;
 
@@ -676,7 +677,6 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
         let mut accepted = false;
         let mut stop_small_step = false;
         let mut stop_rel_cost = false;
-        let mut step_norm = 0.0_f64;
 
         loop {
             h_damped.copy_from_slice(&h_mat);
@@ -688,9 +688,8 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
 
             let solved = solve_spd_dense(n_vars, &h_damped, &neg_grad, &mut delta)?;
             if solved {
-                step_norm = l2_norm(&delta);
-                if step_norm <= options.step_tol {
-                    stop_small_step = true;
+                let step_norm = l2_norm(&delta);
+                if step_norm <= options.step_tol && lambda > LOW_DAMPING_THRESHOLD {
                     break;
                 }
 
@@ -719,6 +718,7 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
                         if trial_cost < cost {
                             let cost_drop = cost - trial_cost;
                             let prev_cost = cost;
+                            let low_damping = lambda <= LOW_DAMPING_THRESHOLD;
                             ctrl[free_start..free_end]
                                 .copy_from_slice(&trial_ctrl[free_start..free_end]);
                             std::mem::swap(&mut spline, &mut trial_spline);
@@ -726,7 +726,11 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
                                 lambda = (lambda / DAMPING_DOWN_FACTOR).max(MIN_DAMPING);
                             }
                             accepted = true;
-                            if options.rel_cost_tol > 0.0
+                            if low_damping && step_norm <= options.step_tol {
+                                stop_small_step = true;
+                            }
+                            if low_damping
+                                && options.rel_cost_tol > 0.0
                                 && cost_drop <= options.rel_cost_tol * prev_cost
                             {
                                 stop_rel_cost = true;
@@ -750,6 +754,7 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
                                 &mut neg_grad,
                             ) {
                                 if trial_grad_norm < grad_norm {
+                                    let low_damping = lambda <= LOW_DAMPING_THRESHOLD;
                                     ctrl[free_start..free_end]
                                         .copy_from_slice(&trial_ctrl[free_start..free_end]);
                                     std::mem::swap(&mut spline, &mut trial_spline);
@@ -757,7 +762,10 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
                                         lambda = (lambda / DAMPING_DOWN_FACTOR).max(MIN_DAMPING);
                                     }
                                     accepted = true;
-                                    if options.rel_cost_tol > 0.0 {
+                                    if low_damping && step_norm <= options.step_tol {
+                                        stop_small_step = true;
+                                    }
+                                    if low_damping && options.rel_cost_tol > 0.0 {
                                         stop_rel_cost = true;
                                     }
                                     break;
@@ -798,14 +806,9 @@ pub(crate) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
             cost = new_cost;
             max_residual_norm = new_max_res;
             grad_norm = inf_norm(&grad);
-            if (grad_norm <= options.grad_tol && step_norm <= options.grad_tol)
-                || step_norm <= options.step_tol
-                || stop_rel_cost
-            {
+            if grad_norm <= options.grad_tol || stop_small_step || stop_rel_cost {
                 converged = true;
             }
-        } else if stop_small_step {
-            converged = true;
         } else {
             break;
         }

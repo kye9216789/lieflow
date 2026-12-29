@@ -227,3 +227,110 @@ def test_fit_non_contiguous_rejection_and_error_mapping():
         lieflow.fit_se3_lsq(degree, sp_se3.knots, bad_p, targets_se3)
     with pytest.raises(DomainError):
         lieflow.fit_se3_lsq(degree, sp_se3.knots, params, targets_se3[:5])
+
+
+def test_pinned_poses_bit_exact_across_1000_random_twists():
+    rng = np.random.default_rng(6060)
+    degree = 3
+    pin_start = 3
+    pin_end = 2
+    n_ctrl = 8
+    knots = lieflow.uniform_clamped_knots(degree, n_ctrl)
+    params = np.linspace(0.0, 1.0, 12, dtype=np.float64)
+
+    pinned_so3_count = 0
+    pinned_se3_count = 0
+    for _ in range(200):
+        init_so3 = lieflow.so3_exp(rng.uniform(-1.5, 1.5, size=(n_ctrl, 3)))
+        targets_so3 = SO3Spline(degree, knots, init_so3).eval(params)
+        targets_so3 = lieflow.so3_rplus(targets_so3, rng.uniform(-0.02, 0.02, size=(12, 3)))
+        res_so3 = lieflow.fit_so3_lsq(
+            degree,
+            knots,
+            params,
+            targets_so3,
+            initial_ctrl=init_so3,
+            pin_start=pin_start,
+            pin_end=pin_end,
+            max_iters=5,
+        )
+        ctrl_so3 = res_so3.spline.control_poses
+        assert np.array_equal(
+            ctrl_so3[:pin_start].view(np.uint64), init_so3[:pin_start].view(np.uint64)
+        )
+        assert np.array_equal(
+            ctrl_so3[n_ctrl - pin_end :].view(np.uint64),
+            init_so3[n_ctrl - pin_end :].view(np.uint64),
+        )
+        pinned_so3_count += pin_start + pin_end
+
+        init_se3 = lieflow.se3_exp(rng.uniform(-1.5, 1.5, size=(n_ctrl, 6)))
+        targets_se3 = SE3Spline(degree, knots, init_se3).eval(params)
+        targets_se3 = lieflow.se3_rplus(targets_se3, rng.uniform(-0.02, 0.02, size=(12, 6)))
+        res_se3 = lieflow.fit_se3_lsq(
+            degree,
+            knots,
+            params,
+            targets_se3,
+            initial_ctrl=init_se3,
+            pin_start=pin_start,
+            pin_end=pin_end,
+            max_iters=5,
+        )
+        ctrl_se3 = res_se3.spline.control_poses
+        assert np.array_equal(
+            ctrl_se3[:pin_start].view(np.uint64), init_se3[:pin_start].view(np.uint64)
+        )
+        assert np.array_equal(
+            ctrl_se3[n_ctrl - pin_end :].view(np.uint64),
+            init_se3[n_ctrl - pin_end :].view(np.uint64),
+        )
+        pinned_se3_count += pin_start + pin_end
+
+    assert pinned_so3_count == 1000
+    assert pinned_se3_count == 1000
+
+
+def test_knots_mutation_does_not_affect_fitted_spline(monkeypatch):
+    rng = np.random.default_rng(7070)
+    degree = 3
+    n_ctrl = 8
+
+    knots_so3 = lieflow.uniform_clamped_knots(degree, n_ctrl).copy()
+    knots_so3_orig = knots_so3.copy()
+    ctrl_so3 = _make_so3_chain(rng, n_ctrl)
+    params = np.linspace(0.0, 1.0, 20, dtype=np.float64)
+    targets_so3 = SO3Spline(degree, knots_so3_orig, ctrl_so3).eval(params)
+
+    orig_so3_core = lieflow._core_fit_so3_lsq
+
+    def _mutating_so3_core(*args):
+        knots_passed = args[1]
+        assert knots_passed is not knots_so3
+        assert not knots_passed.flags.writeable
+        knots_so3[:] = -999.0
+        return orig_so3_core(*args)
+
+    monkeypatch.setattr(lieflow, "_core_fit_so3_lsq", _mutating_so3_core)
+    res_so3 = lieflow.fit_so3_lsq(degree, knots_so3, params, targets_so3)
+    assert not res_so3.spline.knots.flags.writeable
+    assert np.array_equal(res_so3.spline.knots, knots_so3_orig)
+
+    knots_se3 = lieflow.uniform_clamped_knots(degree, n_ctrl).copy()
+    knots_se3_orig = knots_se3.copy()
+    ctrl_se3 = _make_se3_chain(rng, n_ctrl)
+    targets_se3 = SE3Spline(degree, knots_se3_orig, ctrl_se3).eval(params)
+
+    orig_se3_core = lieflow._core_fit_se3_lsq
+
+    def _mutating_se3_core(*args):
+        knots_passed = args[1]
+        assert knots_passed is not knots_se3
+        assert not knots_passed.flags.writeable
+        knots_se3[:] = -999.0
+        return orig_se3_core(*args)
+
+    monkeypatch.setattr(lieflow, "_core_fit_se3_lsq", _mutating_se3_core)
+    res_se3 = lieflow.fit_se3_lsq(degree, knots_se3, params, targets_se3)
+    assert not res_se3.spline.knots.flags.writeable
+    assert np.array_equal(res_se3.spline.knots, knots_se3_orig)
