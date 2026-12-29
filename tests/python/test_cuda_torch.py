@@ -121,12 +121,16 @@ def test_bfloat16():
         torch.testing.assert_close(got.cpu().double(), expected, atol=0.025, rtol=0.025)
 
 
-def training(dtype, batch=8, m=16, split=False):
+def training(dtype, batch=8, m=16, split=False, check_status=False):
     k, b, d, u = (t.cuda() for t in case(batch=batch, n=16, m=m, dtype=dtype))
     d.requires_grad_()
     u.requires_grad_()
 
     def forward():
+        if check_status:
+            return chronopath_split_se3_jets(
+                3, k, b, d, u, frame="spatial", return_jerk=True, return_status=True
+            )[:-1]
         if split:
             return chronopath_split_se3_jets(
                 3, k, b, d, u, frame="world", return_jerk=True, return_quat=True
@@ -167,11 +171,13 @@ def test_compile():
     assert e.max() <= 1e-12
 
 
-@pytest.mark.parametrize("split", [False, True])
-def test_profiler(split):
+@pytest.mark.parametrize(
+    "split,check_status", [(False, False), (True, False), (True, True)]
+)
+def test_profiler(split, check_status):
     from torch.profiler import profile, ProfilerActivity, record_function
 
-    _, step, _, _ = training(F32, 64, 64, split)
+    _, step, _, _ = training(F32, 64, 64, split, check_status)
     for _ in range(5):
         step()
     torch.cuda.synchronize()
@@ -367,11 +373,12 @@ def test_opcheck():
 
 @pytest.mark.parametrize("width", [3, 6])
 @pytest.mark.parametrize("mode", ["func", "dual"])
-def test_direct_jets_rejects_forward_ad(width, mode):
+@pytest.mark.parametrize("op", ["jets", "left_jets"])
+def test_direct_jets_rejects_forward_ad(width, mode, op):
     k, b, d, u = (t.cuda() for t in case(width))
 
     def jets(x, y):
-        return torch.ops.lieflow.jets.default(k, b.unsqueeze(0), x, y, 3, 3)[0]
+        return getattr(torch.ops.lieflow, op).default(k, b.unsqueeze(0), x, y, 3, 3)[0]
 
     if mode == "func":
         with pytest.raises(NotImplementedError, match="Forward-mode"):
@@ -481,3 +488,86 @@ def test_split_chronopath_compile_and_knot_sides():
     e = errors(result, expected)
     print("split chrono fullgraph", e.tolist())
     assert e.max() == 0.0
+
+
+def test_split_overflow():
+    k = torch.tensor([0.0, 0.0, 1.0, 1.0], dtype=F64, device="cuda")
+    b = torch.tensor(
+        [[1.0, 0.0, 0.0, 0.0, 1e308, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 1e308, 0.0, 0.0]],
+        dtype=F64,
+        device="cuda",
+    )
+    d = torch.zeros((2, 6), dtype=F64, device="cuda")
+    d[1, 5] = 2.5
+    u = torch.tensor([0.125], dtype=F64, device="cuda")
+    for fn in (eval_se3_jets, split_se3_eval_jets):
+
+        def evaluate(t):
+            return fn(1, k, b, d, t, 1, frame="spatial", return_status=True)
+
+        out = torch.compile(evaluate, fullgraph=True)(u)
+        assert out[-1].item() & 4
+        assert not out[2].isfinite().all()
+        assert fn(1, k, b, d, u, 1, frame="body", return_status=True)[-1].item() == 0
+
+
+def test_r3_accumulation_status():
+    from lieflow.torch import _NVRTC
+
+    k = torch.tensor([[0.0, 0.0, 1.0, 1.0]], device="cuda", dtype=F64)
+    x = k.new_zeros(1, 2, 3)
+    u = k.new_zeros(1, 2)
+    bar = k.new_zeros(1, 2, 4, 3)
+    bar[:, :, 0, 0] = torch.finfo(F64).max
+    gx, gu = torch.zeros_like(x), torch.zeros_like(u)
+    status = torch.zeros(1, device="cuda", dtype=torch.int32)
+    _core._cuda_r3_tensors(
+        x.device.index,
+        [1, 2, 2, 1, 0, 0, 0, 0, 1],
+        (k, x, u, bar, gx, gu, status),
+        True,
+        _NVRTC,
+    )
+    assert gu.isfinite().all() and gx[0, 0, 0].isinf()
+    assert status.item() == 4
+
+
+def test_empty_r3_validation():
+    from lieflow.torch import _launch_r3
+
+    k = torch.tensor([[0.0, 0.0, 1.0, 1.0]], device="cuda", dtype=F64)
+    x = k.new_empty(0, 2, 3)
+    u = k.new_empty(0, 2)
+    for invalid in (k.cpu(), k.float(), k.repeat(1, 2)[:, ::2]):
+        with pytest.raises(ValueError):
+            _launch_r3(invalid, x, u, 1, 1)
+    with pytest.raises(ValueError):
+        _launch_r3(k, x, u, 1, 1, k.new_empty(0, 2, 3, 4))
+
+
+def test_spatial_status_graph_replay():
+    k = torch.tensor([0.0, 0.0, 1.0, 1.0], device="cuda", dtype=F64)
+    b = k.new_tensor([[1.0, 0.0, 0.0, 0.0, 1e308, 0.0, 0.0]]).expand(2, -1).contiguous()
+    d = k.new_zeros(2, 6)
+    u = k.new_tensor([0.125])
+
+    def evaluate():
+        return split_se3_eval_jets(
+            1, k, b, d, u, 1, frame="spatial", return_status=True
+        )
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            evaluate()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            captured = evaluate()
+        for angle, expected in ((2.5, 4), (0.0, 0)):
+            d[1, 5] = angle
+            graph.replay()
+            assert captured[-1].item() == expected
+            torch.testing.assert_close(
+                captured, evaluate(), rtol=0.0, atol=0.0, equal_nan=True
+            )

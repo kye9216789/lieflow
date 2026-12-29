@@ -32,7 +32,7 @@ impl SplitSE3Spline {
             0
         };
         let m = params.len() + smooth;
-        if m < free {
+        if options.max_iters != 0 && m < free {
             return Err(LieError::InvalidDomain);
         }
         let mut a = DenseMatrix::zeros(m, free);
@@ -69,7 +69,13 @@ impl SplitSE3Spline {
                 }
             }
         }
-        let solution = solve_translation_lsq(&a, &b)?;
+        let solution = if options.max_iters == 0 {
+            DenseMatrix::from_fn(free, 3, |i, j| {
+                initial.map_or(0., |v| v[start + i].translation()[j])
+            })
+        } else {
+            solve_translation_lsq(&a, &b)?
+        };
         let mut controls = Vec::with_capacity(n);
         for (i, &r) in fit.spline.control_poses().iter().enumerate() {
             if (start..end).contains(&i) {
@@ -135,7 +141,7 @@ impl SplitSE3Spline {
             final_cost,
             max_residual_norm,
             grad_norm,
-            converged: fit.converged,
+            converged: fit.converged && (options.max_iters != 0 || grad_norm <= options.grad_tol),
         })
     }
 }

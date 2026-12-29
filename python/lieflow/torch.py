@@ -500,10 +500,36 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
 
     _left_jets.register_autograd(_left_backward, setup_context=_setup)
 
+    _left_autograd = torch._library.autograd.make_autograd_impl(
+        torch.ops.lieflow.left_jets.default, _left_jets
+    )
+
+    def _guard_left(keyset, k, b, d, u, p, order):
+        _reject_forward_ad(k, b, d, u)
+        return _left_autograd(keyset, k, b, d, u, p, order)
+
+    _cuda_dispatch.impl("left_jets", _guard_left, "AutogradCUDA", with_keyset=True)
+
     def _launch_r3(k, x, u, p, order, bar=None):
         batch, n, width = x.shape
         if (
             width != 3
+            or not x.is_cuda
+            or any(
+                t.device != x.device
+                or t.dtype != x.dtype
+                or not t.is_contiguous()
+                or t.is_neg()
+                for t in (k, x, u)
+            )
+            or (
+                bar is not None
+                and (
+                    bar.device != x.device
+                    or bar.dtype != x.dtype
+                    or bar.shape != (*u.shape, 4, 3)
+                )
+            )
             or x.dtype not in (torch.float32, torch.float64)
             or k.ndim != 2
             or k.size(0) not in (1, batch)
@@ -613,7 +639,7 @@ def _quat(r):
     return torch.nn.functional.normalize(q, dim=-1)
 
 
-def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False, left=False):
+def _evaluate(p, k, b, d, u, order, width, return_status=False, left=False):
     single = d.ndim == 2
     if d.ndim not in (2, 3) or d.shape[-1] != width:
         raise ValueError("Invalid control shape")
@@ -624,6 +650,13 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False, left
     if d.is_cuda:
         _reject_forward_ad(d, u, k, b)
     k, b, u = torch.as_tensor(k), torch.as_tensor(b), torch.as_tensor(u)
+    if not single and not d.size(0) and not d.is_cuda:
+        if not 0 <= order <= 3 or not 1 <= p < d.size(1):
+            raise ValueError("Invalid spline degree or derivative order")
+        for t in (k, b, d, u):
+            if t.device != d.device or not t.is_contiguous():
+                raise ValueError("Invalid empty batch buffers")
+            _validate_torch_dtype(t, "empty batch")
     if not single and u.ndim not in (1, 2):
         raise ValueError("Expected shared [M] or independent [B,M] queries")
     lead = tuple(u.shape) if single else (d.size(0), u.size(-1))
@@ -674,9 +707,6 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False, left
             out[..., j + 6 - width : j + 6].reshape(*lead, width).contiguous()
             for j in (12, 18, 24)
         )
-        if quat:
-            q = out[..., 30:].reshape(*lead, 4)
-            values += (torch.cat((torch.where(q[..., :1] < 0, -q, q), values[1]), -1),)
         return values + (status,) if return_status else values
     if return_status:
         raise ValueError("Device status is only available for CUDA")
@@ -703,10 +733,25 @@ def _evaluate(p, k, b, d, u, order, width, quat=False, return_status=False, left
         (group[0] if single else torch.stack(group)).reshape(*lead, *group[0].shape[1:])
         for group in zip(*rows)
     )
-    if quat:
-        q = _quat(values[0])
-        values += (torch.cat((torch.where(q[..., :1] < 0, -q, q), values[1]), -1),)
     return values
+
+
+def _frame_result(result, frame, status):
+    if frame != "body" and (status is not None or not result.vel.is_cuda):
+        finite = (
+            torch.isfinite(result.vel).all()
+            & torch.isfinite(result.acc).all()
+            & torch.isfinite(result.jerk).all()
+        )
+        if status is not None:
+            status = (status.view(torch.int32) | ((~finite).to(torch.int32) * 4)).view(
+                torch.uint32
+            )
+        elif torch.compiler.is_compiling():
+            torch._assert_async(finite, "Non-finite frame derivatives")
+        elif not finite:
+            raise _core.NumericalOverflowError("Non-finite frame derivatives")
+    return (*result, status) if status is not None else result
 
 
 def eval_so3_jets(
@@ -742,7 +787,7 @@ def eval_so3_jets(
         torch.linalg.cross,
         torch.cat,
     )
-    return (*result, values[-1]) if return_status else result
+    return _frame_result(result, frame, values[-1] if return_status else None)
 
 
 def eval_se3_jets(
@@ -774,7 +819,7 @@ def eval_se3_jets(
         torch.linalg.cross,
         torch.cat,
     )
-    return (*result, values[-1]) if return_status else result
+    return _frame_result(result, frame, values[-1] if return_status else None)
 
 
 so3_eval_jets = eval_so3_jets
@@ -799,10 +844,15 @@ def split_se3_eval_jets(
         )
     if side not in ("left", "right"):
         raise ValueError("side must be left or right")
+    base_rotation = base_ctrl_qt[..., :4]
+    if not delta_ctrl.is_cuda and delta_ctrl.ndim == 3 and not delta_ctrl.shape[0]:
+        if not base_ctrl_qt.is_contiguous():
+            raise ValueError("Invalid empty batch buffers")
+        base_rotation = base_rotation.contiguous()
     rotation = eval_so3_jets(
         degree,
         knots,
-        base_ctrl_qt[..., :4],
+        base_rotation,
         delta_ctrl[..., 3:],
         params,
         max_order,
@@ -811,9 +861,14 @@ def split_se3_eval_jets(
     )
     lead = rotation[0].shape[:-2]
     dtype = rotation[0].dtype
-    ctrl = base_ctrl_qt[..., 4:].to(dtype) + delta_ctrl[..., :3].to(dtype)
-    k = knots.to(dtype)
-    u = params.to(dtype)
+    work = (
+        (torch.float32 if dtype == torch.bfloat16 else dtype)
+        if delta_ctrl.is_cuda
+        else torch.float64
+    )
+    ctrl = base_ctrl_qt[..., 4:].to(work) + delta_ctrl[..., :3].to(work)
+    k = knots.to(work)
+    u = params.to(work)
     if delta_ctrl.ndim == 2:
         u = u.reshape(-1)
     elif u.ndim == 1:
@@ -821,7 +876,6 @@ def split_se3_eval_jets(
     if side == "left":
         k, ctrl, u = -torch.flip(k, (-1,)), torch.flip(ctrl, (-2,)), -u
     if delta_ctrl.is_cuda:
-        work = torch.float32 if dtype == torch.bfloat16 else dtype
         if k.ndim == 1:
             k = k.unsqueeze(0)
         if ctrl.ndim == 2:
@@ -833,15 +887,15 @@ def split_se3_eval_jets(
             degree,
             max_order,
         )
-        translation = rows.to(dtype).unbind(-2)
+        translation = rows.unbind(-2)
     else:
         translation = jets.translation_jets(torch, degree, k, ctrl, u, max_order)
-    translation = tuple(x.reshape(lead + (3,)) for x in translation)
+    translation = tuple(x.to(dtype).reshape(lead + (3,)) for x in translation)
     if side == "left":
         t, v, a, j = translation
         translation = (t, -v, a, -j)
     result = jets.combine(
-        rotation[:4],
+        (rotation[0], rotation[1], rotation[2], rotation[3]),
         translation,
         max_order,
         frame,
@@ -849,16 +903,11 @@ def split_se3_eval_jets(
         torch.cat,
         torch.swapaxes,
     )
-    return (
-        (
-            *result,
-            (rotation[-1].view(torch.int32) | status.view(torch.int32)).view(
-                torch.uint32
-            ),
+    if return_status:
+        status = (rotation[-1].view(torch.int32) | status.view(torch.int32)).view(
+            torch.uint32
         )
-        if return_status
-        else result
-    )
+    return _frame_result(result, frame, status if return_status else None)
 
 
 def _chronopath(
@@ -886,7 +935,7 @@ def _chronopath(
         return_status=return_status,
         **extra,
     )
-    out = values[:5]
+    out = (values[0], values[1], values[2], values[3], values[4])
     if return_quat:
         q = _quat(values[0])
         out += (torch.cat((torch.where(q[..., :1] < 0, -q, q), values[1]), -1),)

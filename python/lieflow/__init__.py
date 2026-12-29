@@ -75,6 +75,16 @@ def _copy_readonly_f64(values: ArrayLike) -> NDArray[np.float64]:
     return arr
 
 
+def _numpy_frame(values, order, frame):
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = jets.transform(values, order, frame, np.cross, np.concatenate)
+    if frame != "body" and not all(
+        np.isfinite(x).all() for x in (result.vel, result.acc, result.jerk)
+    ):
+        raise NumericalOverflowError("Non-finite frame derivatives")
+    return result
+
+
 class SO3Spline:
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
         self._degree = int(degree)
@@ -148,9 +158,7 @@ class SO3Spline:
         q, *values = eval_so3_jets(
             self._degree, self._knots, self._control_poses, u, int(max_order)
         )
-        return SO3PoseJets(
-            q, *jets.transform(values, max_order, frame, np.cross, np.concatenate)
-        )
+        return SO3PoseJets(q, *_numpy_frame(values, max_order, frame))
 
     def jet_jacobian_csr(
         self,
@@ -208,8 +216,17 @@ class SE3Spline:
     _split = False
 
     def __init__(self, degree: int, knots: ArrayLike, control_poses: ArrayLike) -> None:
+        self._initialize(degree, _copy_readonly_f64(knots), control_poses)
+
+    @classmethod
+    def _from_fit(cls, degree, knots, controls):
+        spline = cls.__new__(cls)
+        spline._initialize(degree, knots, controls)
+        return spline
+
+    def _initialize(self, degree, knots, control_poses):
         self._degree = int(degree)
-        self._knots = _copy_readonly_f64(knots)
+        self._knots = knots
         self._control_poses = _copy_readonly_f64(control_poses)
         if self._knots.ndim != 1 or self._control_poses.ndim != 2:
             raise DomainError("knots must be 1D and control_poses must be 2D (N, 7)")
@@ -286,9 +303,7 @@ class SE3Spline:
             int(max_order),
             split=self._split,
         )
-        return SE3PoseJets(
-            q, *jets.transform(values, max_order, frame, np.cross, np.concatenate)
-        )
+        return SE3PoseJets(q, *_numpy_frame(values, max_order, frame))
 
     def jet_jacobian_csr(
         self,
@@ -535,7 +550,7 @@ def _fit_se3_lsq(
         )
     )
     return FitResult(
-        spline=cls(int(degree), knots_arr, ctrl),
+        spline=cls._from_fit(int(degree), knots_arr, ctrl),
         iterations=iterations,
         initial_cost=initial_cost,
         final_cost=final_cost,

@@ -424,15 +424,16 @@ def split_se3_eval_jets(
     )
     lead = rotation[0].shape[:-2]
     dtype = rotation[0].dtype
-    ctrl = jnp.asarray(base_ctrl_qt[..., 4:], dtype) + jnp.asarray(
-        delta_ctrl[..., :3], dtype
+    work = jnp.float64 if jax.config.jax_enable_x64 else dtype
+    ctrl = jnp.asarray(base_ctrl_qt[..., 4:], work) + jnp.asarray(
+        delta_ctrl[..., :3], work
     )
-    k = jnp.asarray(knots, dtype)
-    u = jnp.asarray(params, dtype).reshape(-1)
+    k = jnp.asarray(knots, work)
+    u = jnp.asarray(params, work).reshape(-1)
     if side == "left":
         k, ctrl, u = -jnp.flip(k, (-1,)), jnp.flip(ctrl, (-2,)), -u
     translation = jets.translation_jets(jnp, degree, k, ctrl, u, max_order)
-    translation = tuple(x.reshape(lead + (3,)) for x in translation)
+    translation = tuple(x.astype(dtype).reshape(lead + (3,)) for x in translation)
     if side == "left":
         t, v, a, j = translation
         translation = (t, -v, a, -j)

@@ -153,3 +153,115 @@ def test_jax_mixed_split():
         gd, gu = jax.jit(jax.grad(loss, (0, 1)))(d, t)
         assert gd.dtype == dt and gu.dtype == ut
         assert jnp.isfinite(gd).all() and jnp.isfinite(gu).all()
+
+
+def test_mixed_span():
+    import torch
+    import lieflow.torch as lt
+    import jax
+    import lieflow.jax as lj
+
+    h = 2.0**-27
+    k = np.array([1 - h, 1 - h, 1 + h, 1 + h])
+    b = np.array([[1.0, 0, 0, 0, 0, 0, 0], [1.0, 0, 0, 0, 1, 0, 0]])
+    d = np.zeros((2, 6), np.float32)
+    u = np.ones(1, np.float32)
+
+    def evaluate(knots):
+        return lt.split_se3_eval_jets(
+            1, *map(torch.from_numpy, (knots, b, d, u)), 1, frame="world"
+        )
+
+    out = evaluate(k)
+    assert out.trans.dtype == torch.float32
+    assert out.trans[0, 0] == 0.5 and out.vel[0, 0] == 67108864.0
+    with pytest.raises(ValueError):
+        evaluate(k.astype(np.float32))
+    if jax.config.jax_enable_x64:
+        out = lj.split_se3_eval_jets(1, k, b, d, u, 1, frame="world")
+        assert out.trans.dtype == np.float32
+        assert out.trans[0, 0] == 0.5 and out.vel[0, 0] == 67108864.0
+        with pytest.raises((ValueError, RuntimeError), match="(?i)knot|domain|range"):
+            lj.split_se3_eval_jets(
+                1, k.astype(np.float32), b, d, u, 1, frame="world"
+            ).trans.block_until_ready()
+
+
+@pytest.mark.parametrize("kind", [lf.SE3Spline, lf.SplitSE3Spline])
+def test_frame_overflow(kind):
+    import torch
+    import warnings
+    import lieflow.torch as lt
+
+    b = lf.se3_exp(np.arange(4.0)[:, None] * np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.3]]))
+    b[:, 4:] = 1e305
+    k = lf.uniform_clamped_knots(3, 4, 0.0, 1e-6)
+    if kind is lf.SplitSE3Spline:
+        b = lf.se3_exp(
+            np.arange(4.0)[:, None] * np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 1.5]])
+        )
+        b[:, 4:] = [7e307, 0.0, 0.0]
+        k = lf.uniform_clamped_knots(3, 4, 0.0, 1.5)
+    u = np.array([0.0])
+    s = kind(3, k, b)
+    assert np.isfinite(s.eval_jets(u, 1).vel).all()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(lf.NumericalOverflowError):
+            s.eval_jets(u, 1, frame="spatial")
+    fn = lt.se3_eval_jets if kind is lf.SE3Spline else lt.split_se3_eval_jets
+    with pytest.raises(lf.NumericalOverflowError):
+        fn(3, *map(torch.from_numpy, (k, b, np.zeros((4, 6)), u)), 1, frame="spatial")
+
+
+def test_split_freeze_and_snapshot(monkeypatch):
+    k, b, _ = case()
+    t = np.linspace(-1.0, 2.0, 17)
+    target = lf.SplitSE3Spline(4, k, b).eval(t)
+    initial = b.copy()
+    initial[:, 4:] += 1.0
+    seen = []
+    original = lf._core_fit_se3_lsq
+
+    def capture(*args, **kwargs):
+        seen.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(lf, "_core_fit_se3_lsq", capture)
+    fit = lf.SplitSE3Spline.fit_lsq(4, k, t, target, initial, max_iters=0)
+    np.testing.assert_array_equal(fit.spline.control_poses[:, 4:], initial[:, 4:])
+    assert fit.spline.knots is seen[0] and not seen[0].flags.writeable
+    assert fit.final_cost == fit.initial_cost
+
+
+def test_empty_cpu_validation():
+    import torch
+    import lieflow.torch as lt
+
+    k, b, u = map(torch.from_numpy, case())
+    d = b.new_empty(0, len(b), 6)
+    with pytest.raises(ValueError):
+        lt.se3_eval_jets(4, k, b, d, u, 4)
+    with pytest.raises(TypeError):
+        lt.se3_eval_jets(4, k, b, d.int(), u)
+    with pytest.raises(ValueError):
+        lt.se3_eval_jets(4, k, b, d, u[::2])
+    with pytest.raises(ValueError):
+        lt.se3_eval_jets(4, k, b, d, u.to("meta"))
+
+
+def test_torch_fullgraph_named_results():
+    import torch
+    import lieflow.torch as lt
+
+    k, b, u = map(torch.from_numpy, case())
+    d = b.new_empty(0, len(b), 6)
+
+    def fn(x, t):
+        return lt.chronopath_split_se3_jets(
+            4, k, b, x, t, frame="world", return_jerk=True, return_quat=True
+        )
+
+    actual = torch.compile(fn, backend="eager", fullgraph=True)(d, u)
+    assert isinstance(actual, lf.ChronoPathSE3JetsFull)
+    torch.testing.assert_close(actual, fn(d, u))

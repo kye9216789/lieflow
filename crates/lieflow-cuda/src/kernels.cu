@@ -258,7 +258,14 @@ D void r3_bspline(Config c, Buffers<T> b, int i, int base, Basis<T> *coeff) {
         rows[r] = rows[r] + x * w;
       }
     }
-    if (back) grad.add(b.gd + 3 * (base + j));
+    if (back) {
+      T *dst = b.gd + 3 * (base + j);
+      T x = atomicAdd(dst, grad.x);
+      T y = atomicAdd(dst + 1, grad.y);
+      T z = atomicAdd(dst + 2, grad.z);
+      if (!isfinite(x + grad.x) || !isfinite(y + grad.y) || !isfinite(z + grad.z))
+        atomicOr(b.status, 4u);
+    }
   }
   if (back) {
     b.gu[i] = gu;

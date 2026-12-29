@@ -163,6 +163,9 @@ impl SplitSE3Spline {
                 br[r][j] += project(vary(&jet, order, [[0.; 3]; 4], seed));
             }
         }
+        if !bp.iter().chain(&br).flatten().all(|v| v.is_finite()) {
+            return Err(LieError::NumericalOverflow);
+        }
         let cot = SO3JetCotangent {
             pose: br[0],
             vel: br[1],

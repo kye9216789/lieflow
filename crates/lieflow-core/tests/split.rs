@@ -66,3 +66,21 @@ fn split_moving_query_adjoint_and_central_difference() {
         }
     }
 }
+
+#[test]
+fn split_projection_overflow_is_atomic() {
+    let ctrl = (0..25)
+        .map(|i| SE3::exp(&[i as f64, 0.2, 0.1, 0.02 * i as f64, -0.1, 0.05]).unwrap())
+        .collect();
+    let s = SplitSE3Spline::uniform_clamped(20, ctrl).unwrap();
+    let mut ws = s.diff_workspace().unwrap();
+    let mut bars = [SE3JetCotangent::default(); 300];
+    bars[299].jerk = [f64::MAX; 6];
+    let mut g = [[17.; 6]; 25];
+    let mut gu = [-5.; 300];
+    let result =
+        s.vjp_jets_batch_with_workspace_into(&[0.31; 300], 3, &bars, &mut g, &mut gu, &mut ws);
+    assert_eq!(g, [[17.; 6]; 25]);
+    assert_eq!(gu, [-5.; 300]);
+    assert_eq!(result, Err(lieflow_core::LieError::NumericalOverflow));
+}
