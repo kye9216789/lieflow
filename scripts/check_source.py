@@ -78,14 +78,14 @@ def check_faer_isolation(errors: list[str]) -> None:
 def check_dependency_purity(errors: list[str]) -> None:
     toml_path = CRATES_DIR / "lieflow-core" / "Cargo.toml"
     text = toml_path.read_text(encoding="utf-8")
-    for forbidden in ("pyo3", "numpy", "wasm-bindgen"):
+    for forbidden in ("pyo3", "numpy", "wasm-bindgen", "lieflow-cuda"):
         if re.search(rf"(?m)^\s*{re.escape(forbidden)}\b", text):
             errors.append(f"{toml_path.relative_to(ROOT)} must not depend on {forbidden}")
 
     wasm_toml = CRATES_DIR / "lieflow-wasm" / "Cargo.toml"
     if wasm_toml.exists():
         text = wasm_toml.read_text(encoding="utf-8")
-        for forbidden in ("rayon", "faer", "pyo3", "numpy"):
+        for forbidden in ("rayon", "faer", "pyo3", "numpy", "lieflow-cuda"):
             if re.search(rf"(?m)^\s*{re.escape(forbidden)}\b", text):
                 errors.append(f"{wasm_toml.relative_to(ROOT)} must not depend on {forbidden}")
 

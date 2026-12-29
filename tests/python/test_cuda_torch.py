@@ -1,0 +1,260 @@
+import itertools
+import math
+import pytest
+import torch
+from lieflow import _core
+from lieflow.torch import (
+    cuda_prewarm,
+    eval_so3_jets,
+    eval_se3_jets,
+    chronopath_se3_jets,
+)
+
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available() or not hasattr(_core, "_cuda_launch"),
+    reason="CUDA build and GPU required",
+)
+F64 = torch.float64
+F32 = torch.float32
+
+
+def case(w=6, p=3, batch=2, n=8, m=5, independent=True, per_knots=True, dtype=F64):
+    gen = torch.Generator().manual_seed(4090 + n + w + p)
+
+    def rand(*shape):
+        return torch.randn(shape, generator=gen, dtype=F64)
+
+    base = rand(n, w + 1) * 0.1
+    base[:, 0] += 1
+    delta = rand(batch, n, w) * 0.08
+    k = torch.arange(-p, n + 1, dtype=F64)
+    u = torch.linspace(0.137, n - p - 0.171, m, dtype=F64)
+    if independent:
+        u = u + rand(batch, m).tanh() * 0.08
+    if per_knots:
+        k = k + rand(batch, n + p + 1).tanh() * 0.03
+    return tuple(t.to(dtype) for t in (k, base, delta, u))
+
+
+def run(data, p=3, order=3, device="cuda", fn=None):
+    k, b, d, u = (t.to(device).detach() for t in data)
+    d.requires_grad_()
+    u.requires_grad_()
+    if fn is None:
+        fn = eval_se3_jets if d.size(-1) == 6 else eval_so3_jets
+    out = fn(p, k, b, d, u, order)
+    bars = tuple(torch.full_like(t, (j + 1) / 7) for j, t in enumerate(out))
+    return tuple(t.detach() for t in out) + torch.autograd.grad(out, (d, u), bars)
+
+
+def errors(a, b):
+    return torch.stack(
+        [(x.cpu().double() - y.cpu().double()).abs().max() for x, y in zip(a, b)]
+    )
+
+
+def test_matrix():
+    cuda_prewarm(0)
+    maxima = torch.zeros(3, dtype=F64)
+    for args in itertools.product(
+        (3, 6),
+        (3, 4),
+        (1, 64, 256),
+        (8, 16),
+        (16, 64, 128),
+        (False, True),
+        (False, True),
+    ):
+        data = case(*args)
+        for order in range(4):
+            e = errors(run(data, args[1], order), run(data, args[1], order, "cpu"))
+            assert e.max() <= 1e-12, (args, order, e)
+            maxima = torch.maximum(maxima, torch.stack((e[:-2].max(), *e[-2:])))
+    print("FP64 forward/delta/time", maxima.tolist())
+
+
+@pytest.mark.parametrize("w", [3, 6])
+def test_gradcheck(w):
+    k, b, d, u = (t.cuda() for t in case(w, n=5, m=2))
+    fn = eval_se3_jets if w == 6 else eval_so3_jets
+    assert torch.autograd.gradcheck(
+        lambda x, y: fn(3, k, b, x, y),
+        (d.requires_grad_(), u.requires_grad_()),
+        eps=1e-6,
+        atol=1e-6,
+        rtol=1e-5,
+    )
+
+
+@pytest.mark.parametrize("w", [3, 6])
+def test_angles(w):
+    data = case(w, batch=4, dtype=F32)
+    _, base, d, _ = data
+    base.zero_()
+    base[:, 0] = 1
+    d.zero_()
+    d[:, 2, -1] = torch.tensor([0, 1e-7, 1e-4, math.pi - 1e-3])
+    for sample in (data, case(w, dtype=F32)):
+        e = errors(run(sample), run(tuple(t.double() for t in sample), device="cpu"))
+        print("FP32", w, e.tolist())
+        assert e.max() <= 1e-4
+
+
+def test_quat():
+    data = case()
+
+    def fn(p, k, b, d, u, order):
+        return chronopath_se3_jets(p, k, b, d, u, return_jerk=True, return_quat=True)
+
+    assert errors(run(data, fn=fn), run(data, device="cpu", fn=fn)).max() <= 1e-12
+
+
+def test_bfloat16():
+    data = case(dtype=torch.bfloat16)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        result = run(data)
+    ref = run(tuple(t.double() for t in data), device="cpu")
+    for got, expected in zip(result, ref):
+        assert got.dtype == torch.bfloat16 and torch.isfinite(got).all()
+        torch.testing.assert_close(got.cpu().double(), expected, atol=0.025, rtol=0.025)
+
+
+def training(dtype, batch=8, m=16):
+    k, b, d, u = (t.cuda() for t in case(batch=batch, n=16, m=m, dtype=dtype))
+    d.requires_grad_()
+    u.requires_grad_()
+
+    def forward():
+        return chronopath_se3_jets(3, k, b, d, u)
+
+    def step():
+        out = forward()
+        return out + torch.autograd.grad(sum(t.square().mean() for t in out), (d, u))
+
+    return forward, step, d, u
+
+
+@pytest.mark.parametrize("dtype,tol", [(F64, 1e-12), (F32, 1e-5)])
+def test_graph(dtype, tol):
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        _, step, d, u = training(dtype)
+        for _ in range(3):
+            step()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            actual = step()
+        with torch.no_grad():
+            d.mul_(0.8)
+            u.add_(0.01)
+        graph.replay()
+        e = errors(actual, step())
+        print("Graph", dtype, e.tolist())
+        assert e.max() <= tol
+
+
+def test_compile():
+    sample = case()
+    compiled = torch.compile(eval_se3_jets, fullgraph=True)
+    e = errors(run(sample, fn=compiled), run(sample))
+    print("fullgraph", e.tolist())
+    assert e.max() <= 1e-12
+
+
+def test_profiler():
+    from torch.profiler import profile, ProfilerActivity, record_function
+
+    _, step, _, _ = training(F32, 64, 64)
+    for _ in range(5):
+        step()
+    torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        with record_function("lf_training"):
+            for _ in range(5):
+                step()
+    events = prof.events()
+    scope = next(e.time_range for e in events if e.name == "lf_training")
+    names = [
+        e.name.lower()
+        for e in events
+        if e.device_type == torch.autograd.DeviceType.CUDA
+        or (e.time_range.start >= scope.start and e.time_range.end <= scope.end)
+    ]
+    assert any("forward_jets_kernel" in e for e in names)
+    assert any("backward_sample_vjp_kernel" in e for e in names)
+    counts = [
+        sum(any(x in e for x in group) for e in names)
+        for group in (
+            ("htod", "h2d"),
+            ("dtoh", "d2h"),
+            (
+                "cudastreamsynchronize",
+                "cudadevicesynchronize",
+                "custreamsynchronize",
+                "cuctxsynchronize",
+            ),
+        )
+    ]
+    from collections import Counter
+
+    print(Counter(e.name for e in events if "memcpy" in e.name.lower()))
+    print("CUPTI H2D D2H sync", counts)
+    assert counts == [0, 0, 0]
+    copies = [name for name in names if name.startswith("memcpy")]
+    assert all("dtod" in name for name in copies)
+    assert names.count("cudamemcpyasync") == len(copies)
+
+
+def test_bench():
+    for dtype, batch in itertools.product((F32, F64), (64, 256, 512)):
+        forward, step, _, _ = training(dtype, batch, 64)
+        for fn in (forward, step):
+            for _ in range(10):
+                fn()
+            start, end = (
+                torch.cuda.Event(enable_timing=True),
+                torch.cuda.Event(enable_timing=True),
+            )
+            start.record()
+            for _ in range(100):
+                fn()
+            end.record()
+            end.synchronize()
+            ms = start.elapsed_time(end) / 100
+            print(dtype, batch, fn.__name__, ms, batch * 64 / ms / 1000)
+            assert ms > 0
+
+
+@pytest.mark.parametrize("p", range(1, 9))
+def test_degree_and_endpoints(p):
+    k, b, d, u = case(p=p, n=p + 4, independent=False, per_knots=False)
+    k = k.clamp(0, 4)
+    u[0], u[-1] = 0, 4
+    data = k, b.expand(2, -1, -1).clone(), d, u
+    actual, reference = run(data, p), run(data, p, device="cpu")
+    e = errors(actual, reference)
+    print("endpoint", p, e.tolist(), reference[-1].abs().max().item())
+    assert e[:-1].max() <= 1e-12
+    torch.testing.assert_close(
+        actual[-1].cpu(),
+        reference[-1],
+        atol=1e-12,
+        rtol=16 * torch.finfo(F64).eps if p > 4 else 0,
+    )
+
+
+def test_status_mask_and_shapes():
+    k, b, d, u = (t.cuda() for t in case(independent=False, per_knots=False))
+    d = d[0].requires_grad_()
+    for shape in ((), (1, 1), (1, 1, 1)):
+        out = chronopath_se3_jets(3, k, b.unsqueeze(0), d, u[:1].reshape(shape))
+        assert out[0].shape == (*shape, 3, 3)
+    u[0] = float("nan")
+    u.requires_grad_()
+    *out, status = eval_se3_jets(3, k, b, d, u, return_status=True)
+    assert status.dtype == torch.uint32 and status.item() == 2
+    loss = sum(torch.where(t.isfinite(), t, 0).sum() for t in out)
+    gd, gu = torch.autograd.grad(loss, (d, u))
+    assert torch.isfinite(gd).all() and gu[0] == 0
+    with pytest.raises(ValueError):
+        eval_se3_jets(3, k[:-1], b, d, u)

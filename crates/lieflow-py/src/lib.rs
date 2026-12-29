@@ -1353,8 +1353,23 @@ fn se3_jet_jacobian_csr<'py>(
     ))
 }
 
+#[cfg(feature = "cuda")]
+#[pyfunction]
+fn _cuda_launch(
+    device: i32,
+    stream: usize,
+    config: [i32; 10],
+    buffers: [usize; 11],
+    nvrtc: &str,
+) -> PyResult<()> {
+    lieflow_cuda::launch(device, stream, config, buffers, nvrtc)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("CUDA: {e:?}")))
+}
+
 #[pymodule]
 fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(feature = "cuda")]
+    m.add_function(wrap_pyfunction!(_cuda_launch, m)?)?;
     register_exceptions(py, m)?;
     m.add_function(wrap_pyfunction!(so3_exp, m)?)?;
     m.add_function(wrap_pyfunction!(so3_log, m)?)?;
