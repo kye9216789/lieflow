@@ -1,7 +1,3 @@
-pub(crate) fn vec3_dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 pub(crate) fn vec3_cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -10,6 +6,25 @@ pub(crate) fn vec3_cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     ]
 }
 
+pub(crate) fn vec3_norm_and_unit(v: &[f64; 3]) -> (f64, [f64; 3]) {
+    let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if max_abs == 0.0 {
+        return (0.0, [0.0, 0.0, 0.0]);
+    }
+    let s0 = v[0] / max_abs;
+    let s1 = v[1] / max_abs;
+    let s2 = v[2] / max_abs;
+    let scaled_norm = (s0 * s0 + s1 * s1 + s2 * s2).sqrt();
+    let norm = max_abs * scaled_norm;
+    (norm, [s0 / scaled_norm, s1 / scaled_norm, s2 / scaled_norm])
+}
+
+#[cfg(test)]
+pub(crate) fn vec3_dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[cfg(test)]
 pub(crate) fn vec3_norm_sq(v: &[f64; 3]) -> f64 {
     vec3_dot(v, v)
 }
@@ -51,6 +66,14 @@ pub(crate) fn mat3_identity() -> [[f64; 3]; 3] {
 
 pub(crate) fn mat3_zero() -> [[f64; 3]; 3] {
     [[0.0; 3]; 3]
+}
+
+pub(crate) fn mat3_outer(u: &[f64; 3]) -> [[f64; 3]; 3] {
+    [
+        [u[0] * u[0], u[0] * u[1], u[0] * u[2]],
+        [u[1] * u[0], u[1] * u[1], u[1] * u[2]],
+        [u[2] * u[0], u[2] * u[1], u[2] * u[2]],
+    ]
 }
 
 pub(crate) fn mat3_mul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {

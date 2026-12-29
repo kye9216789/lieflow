@@ -487,6 +487,7 @@ fn taylor_threshold_c0_continuity() {
     assert!((c1_b - c1_a).abs() <= 16.0 * EPS);
     assert!((c2_b - c2_a).abs() <= 16.0 * EPS);
     assert!((c3_b - c3_a).abs() <= 16.0 * EPS);
+    assert!((c3_b - c3_a).abs() <= 16.0 * EPS * c3_b.abs());
 
     let axis = [1.0 / 3.0_f64.sqrt(); 3];
     let w_b = vec3_scale(below, &axis);
@@ -555,4 +556,102 @@ fn jacobian_singularity_at_two_pi_and_smooth_at_pi() {
         SO3::left_jacobian_inv(&four_pi_omega),
         Err(LieError::JacobianSingularity { .. })
     ));
+}
+
+#[test]
+fn large_angle_overflow_free_exp_and_jacobians() {
+    for &a in &[1e80_f64, 1e110_f64, 1e200_f64] {
+        let omega = [0.0, 0.0, a];
+        let r = SO3::exp(&omega).unwrap();
+        let [w, x, y, z] = r.quaternion();
+        assert!(w.is_finite() && x.is_finite() && y.is_finite() && z.is_finite());
+        assert!(((w * w + x * x + y * y + z * z).sqrt() - 1.0).abs() <= 4.0 * EPS);
+        assert!((w - (0.5 * a).cos()).abs() <= 4.0 * EPS);
+        assert!((z - (0.5 * a).sin()).abs() <= 4.0 * EPS);
+
+        let xi = [1.0, 0.0, 0.0, 0.0, 0.0, a];
+        let t = SE3::exp(&xi).unwrap();
+        let expected_tx = a.sin() / a;
+        let sin_half = (0.5 * a).sin();
+        let expected_ty = (2.0 * sin_half * sin_half) / a;
+        assert!(t.translation()[0].abs() <= 1.0 / a);
+        assert!((t.translation()[0] - expected_tx).abs() <= 4.0 * EPS / a);
+        assert!((t.translation()[1] - expected_ty).abs() <= 4.0 * EPS / a);
+        assert_eq!(t.translation()[2], 0.0);
+
+        let jl3 = SO3::left_jacobian(&omega).unwrap();
+        let jr3 = SO3::right_jacobian(&omega).unwrap();
+        let jl3_inv = SO3::left_jacobian_inv(&omega).unwrap();
+        let jr3_inv = SO3::right_jacobian_inv(&omega).unwrap();
+        assert!(
+            mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jl3, &jl3_inv), &mat3_identity()))
+                <= 32.0 * EPS,
+            "SO3 Jl*Jl_inv failed at a={a:e}"
+        );
+        assert!(
+            mat3_frobenius_norm(&mat3_sub(&mat3_mul(&jr3, &jr3_inv), &mat3_identity()))
+                <= 32.0 * EPS,
+            "SO3 Jr*Jr_inv failed at a={a:e}"
+        );
+
+        let jl6 = SE3::left_jacobian(&xi).unwrap();
+        let jr6 = SE3::right_jacobian(&xi).unwrap();
+        let jl6_inv = SE3::left_jacobian_inv(&xi).unwrap();
+        let jr6_inv = SE3::right_jacobian_inv(&xi).unwrap();
+
+        let sin_half_inv = sin_half / a;
+        let expected_jl15 = -2.0 * sin_half_inv * sin_half_inv;
+        assert!(
+            (jl6[1][5] - expected_jl15).abs()
+                <= 4.0 * EPS * expected_jl15.abs().max(f64::MIN_POSITIVE),
+            "SE3 Jl[1][5] mismatch at a={a:e}: got={:e} expected={:e}",
+            jl6[1][5],
+            expected_jl15
+        );
+        assert!(
+            mat6_frobenius_norm(&mat6_sub(&mat6_mul(&jl6, &jl6_inv), &mat6_identity()))
+                <= 32.0 * EPS,
+            "SE3 Jl*Jl_inv failed at a={a:e}"
+        );
+        assert!(
+            mat6_frobenius_norm(&mat6_sub(&mat6_mul(&jr6, &jr6_inv), &mat6_identity()))
+                <= 32.0 * EPS,
+            "SE3 Jr*Jr_inv failed at a={a:e}"
+        );
+
+        let diag_omega = [a, -a, a];
+        let r_diag = SO3::exp(&diag_omega).unwrap();
+        assert!(r_diag.quaternion().iter().all(|v| v.is_finite()));
+        assert!(SO3::left_jacobian(&diag_omega).is_ok());
+        assert!(SE3::exp(&[1.0, -2.0, 0.5, a, -a, a]).is_ok());
+        assert!(SE3::left_jacobian(&[1.0, -2.0, 0.5, a, -a, a]).is_ok());
+    }
+}
+
+#[test]
+fn extreme_magnitude_act_inverse_vee_and_checked_plus() {
+    let q = SO3::from_quaternion(0.0, 0.0, 0.0, 1.0).unwrap();
+    let p = [1e308, 0.0, 0.0];
+    assert_eq!(q.act(&p), [-1e308, 0.0, 0.0]);
+
+    let t = SE3::from_rot_trans(q, p).unwrap();
+    let t_inv = t.inverse();
+    assert_eq!(t_inv.translation(), [1e308, 0.0, 0.0]);
+
+    let omega_big = [1e308, -1e308, 0.5e308];
+    assert_eq!(SO3::vee(&SO3::hat(&omega_big)), omega_big);
+
+    let xi_big = [1e308, -1e308, 0.0, 1e308, 0.0, -1e308];
+    assert_eq!(SE3::vee(&SE3::hat(&xi_big)), xi_big);
+
+    let t_large = SE3::from_rot_trans(SO3::identity(), [1e308, 0.0, 0.0]).unwrap();
+    let delta_overflow = [1e308, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        t_large.rplus(&delta_overflow),
+        Err(LieError::NonFiniteInput)
+    );
+    assert_eq!(
+        SE3::lplus(&delta_overflow, &t_large),
+        Err(LieError::NonFiniteInput)
+    );
 }

@@ -59,17 +59,24 @@ fn adversarial_so3_zero_panic_and_clean_errors() {
         }
 
         assert_eq!(
-            SO3::exp(&[f64::MAX, 0.0, 0.0]),
+            SO3::exp(&[f64::MAX, f64::MAX, f64::MAX]),
             Err(LieError::NonFiniteInput)
         );
         assert_eq!(
-            SO3::left_jacobian(&[f64::MAX, 0.0, 0.0]),
+            SO3::left_jacobian(&[f64::MAX, f64::MAX, f64::MAX]),
             Err(LieError::NonFiniteInput)
         );
         assert_eq!(
-            SO3::left_jacobian_inv(&[f64::MAX, 0.0, 0.0]),
+            SO3::left_jacobian_inv(&[f64::MAX, f64::MAX, f64::MAX]),
             Err(LieError::NonFiniteInput)
         );
+
+        let r_max = SO3::exp(&[f64::MAX, 0.0, 0.0]).unwrap();
+        assert!(r_max.quaternion().iter().all(|x| x.is_finite()));
+
+        let qz = SO3::from_quaternion(0.0, 0.0, 0.0, 1.0).unwrap();
+        assert_eq!(qz.act(&[1e308, 0.0, 0.0]), [-1e308, 0.0, 0.0]);
+        assert_eq!(SO3::vee(&SO3::hat(&[1e308, 0.0, 0.0])), [1e308, 0.0, 0.0]);
 
         let r_sub = SO3::exp(&[subnormal, -subnormal, half_min]).unwrap();
         assert!(r_sub.quaternion().iter().all(|x| x.is_finite()));
@@ -144,7 +151,7 @@ fn adversarial_se3_zero_panic_and_clean_errors() {
         }
 
         assert_eq!(
-            SE3::exp(&[0.0, 0.0, 0.0, f64::MAX, 0.0, 0.0]),
+            SE3::exp(&[0.0, 0.0, 0.0, f64::MAX, f64::MAX, f64::MAX]),
             Err(LieError::NonFiniteInput)
         );
         assert_eq!(
@@ -153,6 +160,23 @@ fn adversarial_se3_zero_panic_and_clean_errors() {
         );
         assert_eq!(
             SE3::left_jacobian_inv(&[f64::MAX, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+
+        let qz = SO3::from_quaternion(0.0, 0.0, 0.0, 1.0).unwrap();
+        let t_big = SE3::from_rot_trans(qz, [1e308, 0.0, 0.0]).unwrap();
+        assert_eq!(t_big.inverse().translation(), [1e308, 0.0, 0.0]);
+        assert_eq!(
+            SE3::vee(&SE3::hat(&[1e308, 0.0, 0.0, 1e308, 0.0, 0.0])),
+            [1e308, 0.0, 0.0, 1e308, 0.0, 0.0]
+        );
+        let t_id_big = SE3::from_rot_trans(SO3::identity(), [1e308, 0.0, 0.0]).unwrap();
+        assert_eq!(
+            t_id_big.rplus(&[1e308, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            Err(LieError::NonFiniteInput)
+        );
+        assert_eq!(
+            SE3::lplus(&[1e308, 0.0, 0.0, 0.0, 0.0, 0.0], &t_id_big),
             Err(LieError::NonFiniteInput)
         );
 

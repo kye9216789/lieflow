@@ -1,6 +1,6 @@
 use crate::error::LieError;
 
-pub(crate) const SMALL_ANGLE_THRESHOLD: f64 = 0.8;
+pub(crate) const SMALL_ANGLE_THRESHOLD: f64 = 1.6;
 pub(crate) const SMALL_ANGLE_THRESHOLD_SQ: f64 = SMALL_ANGLE_THRESHOLD * SMALL_ANGLE_THRESHOLD;
 pub(crate) const JACOBIAN_SINGULARITY_TOL: f64 = 1e-12;
 
@@ -13,7 +13,7 @@ fn horner(x: f64, coeffs: &[f64]) -> f64 {
 }
 
 pub(crate) fn sin_over_theta(theta_sq: f64) -> f64 {
-    const COEFFS: [f64; 9] = [
+    const COEFFS: [f64; 12] = [
         1.0,
         -1.0 / 6.0,
         1.0 / 120.0,
@@ -23,6 +23,9 @@ pub(crate) fn sin_over_theta(theta_sq: f64) -> f64 {
         1.0 / 6_227_020_800.0,
         -1.0 / 1_307_674_368_000.0,
         1.0 / 355_687_428_096_000.0,
+        -1.0 / 121_645_100_408_832_000.0,
+        1.0 / 51_090_942_171_709_440_000.0,
+        -1.0 / 25_852_016_738_884_976_640_000.0,
     ];
     if theta_sq < SMALL_ANGLE_THRESHOLD_SQ {
         horner(theta_sq, &COEFFS)
@@ -33,7 +36,7 @@ pub(crate) fn sin_over_theta(theta_sq: f64) -> f64 {
 }
 
 pub(crate) fn one_minus_cos_over_theta_sq(theta_sq: f64) -> f64 {
-    const COEFFS: [f64; 9] = [
+    const COEFFS: [f64; 12] = [
         1.0 / 2.0,
         -1.0 / 24.0,
         1.0 / 720.0,
@@ -43,18 +46,21 @@ pub(crate) fn one_minus_cos_over_theta_sq(theta_sq: f64) -> f64 {
         1.0 / 87_178_291_200.0,
         -1.0 / 20_922_789_888_000.0,
         1.0 / 6_402_373_705_728_000.0,
+        -1.0 / 2_432_902_008_176_640_000.0,
+        1.0 / 1_124_000_727_777_607_680_000.0,
+        -1.0 / 620_448_401_733_239_439_360_000.0,
     ];
     if theta_sq < SMALL_ANGLE_THRESHOLD_SQ {
         horner(theta_sq, &COEFFS)
     } else {
-        let half = 0.5 * theta_sq.sqrt();
-        let sin_half = half.sin();
-        2.0 * sin_half * sin_half / theta_sq
+        let theta = theta_sq.sqrt();
+        let sin_half_inv = (0.5 * theta).sin() / theta;
+        2.0 * sin_half_inv * sin_half_inv
     }
 }
 
 pub(crate) fn theta_minus_sin_over_theta_cubed(theta_sq: f64) -> f64 {
-    const COEFFS: [f64; 9] = [
+    const COEFFS: [f64; 12] = [
         1.0 / 6.0,
         -1.0 / 120.0,
         1.0 / 5_040.0,
@@ -64,17 +70,21 @@ pub(crate) fn theta_minus_sin_over_theta_cubed(theta_sq: f64) -> f64 {
         1.0 / 1_307_674_368_000.0,
         -1.0 / 355_687_428_096_000.0,
         1.0 / 121_645_100_408_832_000.0,
+        -1.0 / 51_090_942_171_709_440_000.0,
+        1.0 / 25_852_016_738_884_976_640_000.0,
+        -1.0 / 15_511_210_043_330_985_984_000_000.0,
     ];
     if theta_sq < SMALL_ANGLE_THRESHOLD_SQ {
         horner(theta_sq, &COEFFS)
     } else {
         let theta = theta_sq.sqrt();
-        (theta - theta.sin()) / (theta_sq * theta)
+        let inv_t = 1.0 / theta;
+        (1.0 - theta.sin() * inv_t) * inv_t * inv_t
     }
 }
 
 pub(crate) fn half_theta_cot_half_theta_coeff(theta: f64) -> Result<f64, LieError> {
-    const COEFFS: [f64; 12] = [
+    const COEFFS: [f64; 15] = [
         1.0 / 12.0,
         1.0 / 720.0,
         1.0 / 30_240.0,
@@ -87,6 +97,9 @@ pub(crate) fn half_theta_cot_half_theta_coeff(theta: f64) -> Result<f64, LieErro
         174_611.0 / 802_857_662_698_291_200_000.0,
         77_683.0 / 14_101_100_039_391_805_440_000.0,
         236_364_091.0 / 1_693_824_136_731_743_669_452_800_000.0,
+        657_931.0 / 186_134_520_519_971_831_808_000_000.0,
+        3_392_780_147.0 / 37_893_265_687_455_865_519_472_640_000_000.0,
+        1_723_168_255_201.0 / 759_790_291_646_040_068_357_842_010_112_000_000.0,
     ];
     if theta < SMALL_ANGLE_THRESHOLD {
         Ok(horner(theta * theta, &COEFFS))
@@ -96,13 +109,18 @@ pub(crate) fn half_theta_cot_half_theta_coeff(theta: f64) -> Result<f64, LieErro
         if sin_half.abs() <= JACOBIAN_SINGULARITY_TOL {
             return Err(LieError::JacobianSingularity { angle: theta });
         }
+        let inv_t = 1.0 / theta;
         let cos_half = half.cos();
-        Ok(1.0 / (theta * theta) - cos_half / (2.0 * theta * sin_half))
+        let val = inv_t * inv_t - (0.5 * cos_half / sin_half) * inv_t;
+        if !val.is_finite() {
+            return Err(LieError::JacobianSingularity { angle: theta });
+        }
+        Ok(val)
     }
 }
 
 pub(crate) fn se3_q_coeffs(theta_sq: f64) -> (f64, f64, f64) {
-    const C2_COEFFS: [f64; 9] = [
+    const C2_COEFFS: [f64; 12] = [
         1.0 / 24.0,
         -1.0 / 720.0,
         1.0 / 40_320.0,
@@ -112,17 +130,23 @@ pub(crate) fn se3_q_coeffs(theta_sq: f64) -> (f64, f64, f64) {
         1.0 / 20_922_789_888_000.0,
         -1.0 / 6_402_373_705_728_000.0,
         1.0 / 2_432_902_008_176_640_000.0,
+        -1.0 / 1_124_000_727_777_607_680_000.0,
+        1.0 / 620_448_401_733_239_439_360_000.0,
+        -1.0 / 403_291_461_126_605_635_584_000_000.0,
     ];
-    const C3_COEFFS: [f64; 9] = [
+    const C3_COEFFS: [f64; 12] = [
         1.0 / 120.0,
-        -2.0 / 5_040.0,
-        3.0 / 362_880.0,
-        -4.0 / 39_916_800.0,
-        5.0 / 6_227_020_800.0,
-        -6.0 / 1_307_674_368_000.0,
-        7.0 / 355_687_428_096_000.0,
-        -8.0 / 121_645_100_408_832_000.0,
-        9.0 / 51_090_942_171_709_440_000.0,
+        -1.0 / 2_520.0,
+        1.0 / 120_960.0,
+        -1.0 / 9_979_200.0,
+        1.0 / 1_245_404_160.0,
+        -1.0 / 217_945_728_000.0,
+        1.0 / 50_812_489_728_000.0,
+        -1.0 / 15_205_637_551_104_000.0,
+        1.0 / 5_676_771_352_412_160_000.0,
+        -1.0 / 2_585_201_673_888_497_664_000.0,
+        1.0 / 1_410_110_003_939_180_544_000_000.0,
+        -1.0 / 907_405_787_534_862_680_064_000_000.0,
     ];
     if theta_sq < SMALL_ANGLE_THRESHOLD_SQ {
         let c1 = theta_minus_sin_over_theta_cubed(theta_sq);
@@ -131,15 +155,14 @@ pub(crate) fn se3_q_coeffs(theta_sq: f64) -> (f64, f64, f64) {
         (c1, c2, c3)
     } else {
         let theta = theta_sq.sqrt();
+        let inv_t = 1.0 / theta;
+        let inv_t2 = inv_t * inv_t;
         let sin_t = theta.sin();
         let cos_t = theta.cos();
-        let sin_half = (0.5 * theta).sin();
-        let theta3 = theta_sq * theta;
-        let theta4 = theta_sq * theta_sq;
-        let theta5 = theta4 * theta;
-        let c1 = (theta - sin_t) / theta3;
-        let c2 = (theta_sq - 4.0 * sin_half * sin_half) / (2.0 * theta4);
-        let c3 = (2.0 * theta - 3.0 * sin_t + theta * cos_t) / (2.0 * theta5);
+        let sin_half_inv = (0.5 * theta).sin() * inv_t;
+        let c1 = (1.0 - sin_t * inv_t) * inv_t2;
+        let c2 = (0.5 - 2.0 * sin_half_inv * sin_half_inv) * inv_t2;
+        let c3 = (1.0 + 0.5 * cos_t - 1.5 * sin_t * inv_t) * inv_t2 * inv_t2;
         (c1, c2, c3)
     }
 }

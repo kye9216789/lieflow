@@ -90,6 +90,10 @@ fn phase1_so3_and_se3_zero_allocations() {
         let _j_rpr = black_box(SO3::jacobian_rplus_rhs(&omega2).unwrap());
         let _j_rml = black_box(r2.jacobian_rminus_lhs(&r1).unwrap());
         let _j_rmr = black_box(r2.jacobian_rminus_rhs(&r1).unwrap());
+        let _j_lpl = black_box(SO3::jacobian_lplus_lhs(&omega2).unwrap());
+        let _j_lpr = black_box(SO3::jacobian_lplus_rhs(&omega2).unwrap());
+        let _j_lml = black_box(r2.jacobian_lminus_lhs(&r1).unwrap());
+        let _j_lmr = black_box(r2.jacobian_lminus_rhs(&r1).unwrap());
         let _err = black_box(SO3::from_quaternion(0.0, 0.0, 0.0, 0.0));
 
         let t0 = SE3::identity();
@@ -123,6 +127,10 @@ fn phase1_so3_and_se3_zero_allocations() {
         let _tj_rpr = black_box(SE3::jacobian_rplus_rhs(&xi2).unwrap());
         let _tj_rml = black_box(t2.jacobian_rminus_lhs(&t1).unwrap());
         let _tj_rmr = black_box(t2.jacobian_rminus_rhs(&t1).unwrap());
+        let _tj_lpl = black_box(SE3::jacobian_lplus_lhs(&xi2).unwrap());
+        let _tj_lpr = black_box(SE3::jacobian_lplus_rhs(&xi2).unwrap());
+        let _tj_lml = black_box(t2.jacobian_lminus_lhs(&t1).unwrap());
+        let _tj_lmr = black_box(t2.jacobian_lminus_rhs(&t1).unwrap());
     });
 
     assert_eq!(

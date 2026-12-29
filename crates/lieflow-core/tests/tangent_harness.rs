@@ -420,6 +420,32 @@ fn verify_all_so3_analytic_jacobians() {
         assert_second_order_and_floor("SO3::rminus rhs", r1, &j_rminus_r, &v, &w, |r| {
             Ok(r_near.rminus(&r))
         });
+
+        let j_lplus_l = SO3::jacobian_lplus_lhs(&delta).unwrap();
+        assert_left_second_order_and_floor("SO3::lplus lhs", delta, &j_lplus_l, &v, &w, |d| {
+            SO3::lplus(&d, &r1)
+        });
+
+        let j_lplus_r = SO3::jacobian_lplus_rhs(&delta).unwrap();
+        assert_left_second_order_and_floor("SO3::lplus rhs", r1, &j_lplus_r, &v, &w, |r| {
+            SO3::lplus(&delta, &r)
+        });
+
+        let r_left_near = SO3::lplus(&[0.2, -0.3, 0.4], &r1).unwrap();
+        let j_lminus_l = r_left_near.jacobian_lminus_lhs(&r1).unwrap();
+        assert_left_second_order_and_floor(
+            "SO3::lminus lhs",
+            r_left_near,
+            &j_lminus_l,
+            &v,
+            &w,
+            |r| Ok(r.lminus(&r1)),
+        );
+
+        let j_lminus_r = r_left_near.jacobian_lminus_rhs(&r1).unwrap();
+        assert_left_second_order_and_floor("SO3::lminus rhs", r1, &j_lminus_r, &v, &w, |r| {
+            Ok(r_left_near.lminus(&r))
+        });
     }
 }
 
@@ -528,6 +554,32 @@ fn verify_all_se3_analytic_jacobians() {
         let j_rminus_r = t_near.jacobian_rminus_rhs(&t1).unwrap();
         assert_second_order_and_floor("SE3::rminus rhs", t1, &j_rminus_r, &v6, &w6, |t| {
             t_near.rminus(&t)
+        });
+
+        let j_lplus_l = SE3::jacobian_lplus_lhs(&delta).unwrap();
+        assert_left_second_order_and_floor("SE3::lplus lhs", delta, &j_lplus_l, &v6, &w6, |d| {
+            SE3::lplus(&d, &t1)
+        });
+
+        let j_lplus_r = SE3::jacobian_lplus_rhs(&delta).unwrap();
+        assert_left_second_order_and_floor("SE3::lplus rhs", t1, &j_lplus_r, &v6, &w6, |t| {
+            SE3::lplus(&delta, &t)
+        });
+
+        let t_left_near = SE3::lplus(&[0.3, -0.4, 0.2, 0.2, -0.3, 0.4], &t1).unwrap();
+        let j_lminus_l = t_left_near.jacobian_lminus_lhs(&t1).unwrap();
+        assert_left_second_order_and_floor(
+            "SE3::lminus lhs",
+            t_left_near,
+            &j_lminus_l,
+            &v6,
+            &w6,
+            |t| t.lminus(&t1),
+        );
+
+        let j_lminus_r = t_left_near.jacobian_lminus_rhs(&t1).unwrap();
+        assert_left_second_order_and_floor("SE3::lminus rhs", t1, &j_lminus_r, &v6, &w6, |t| {
+            t_left_near.lminus(&t)
         });
     }
 }

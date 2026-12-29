@@ -1,15 +1,18 @@
 use crate::error::LieError;
 use crate::lie::mat::{
     mat3_add, mat3_all_finite, mat3_det, mat3_frobenius_norm, mat3_identity, mat3_mul, mat3_neg,
-    mat3_scale, mat3_sub, mat3_transpose, vec3_all_finite, vec3_cross, vec3_neg, vec3_norm_sq,
+    mat3_outer, mat3_scale, mat3_sub, mat3_transpose, vec3_all_finite, vec3_cross, vec3_neg,
+    vec3_norm_and_unit,
 };
 use crate::lie::taylor::{
     half_theta_cot_half_theta_coeff, one_minus_cos_over_theta_sq, sin_over_theta,
-    theta_minus_sin_over_theta_cubed,
+    theta_minus_sin_over_theta_cubed, JACOBIAN_SINGULARITY_TOL, SMALL_ANGLE_THRESHOLD,
 };
 
 const ROTATION_MATRIX_TOL: f64 = 1e-6;
 const SMALL_QUAT_VEC_NORM: f64 = 1e-4;
+const ACT_LARGE_SCALE_THRESHOLD: f64 = 1e150;
+const ACT_SMALL_SCALE_THRESHOLD: f64 = 1e-150;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SO3 {
@@ -159,7 +162,7 @@ impl SO3 {
         }
     }
 
-    pub fn act(&self, p: &[f64; 3]) -> [f64; 3] {
+    fn act_unscaled(&self, p: &[f64; 3]) -> [f64; 3] {
         let v = [self.x, self.y, self.z];
         let v_cross_p = vec3_cross(&v, p);
         let t = [2.0 * v_cross_p[0], 2.0 * v_cross_p[1], 2.0 * v_cross_p[2]];
@@ -169,6 +172,23 @@ impl SO3 {
             p[1] + self.w * t[1] + v_cross_t[1],
             p[2] + self.w * t[2] + v_cross_t[2],
         ]
+    }
+
+    pub fn act(&self, p: &[f64; 3]) -> [f64; 3] {
+        let max_abs = p[0].abs().max(p[1].abs()).max(p[2].abs());
+        if max_abs == 0.0 || !max_abs.is_finite() {
+            return self.act_unscaled(p);
+        }
+        if !(ACT_SMALL_SCALE_THRESHOLD..=ACT_LARGE_SCALE_THRESHOLD).contains(&max_abs) {
+            let scaled = [p[0] / max_abs, p[1] / max_abs, p[2] / max_abs];
+            let rotated = self.act_unscaled(&scaled);
+            return [
+                rotated[0] * max_abs,
+                rotated[1] * max_abs,
+                rotated[2] * max_abs,
+            ];
+        }
+        self.act_unscaled(p)
     }
 
     pub fn hat(omega: &[f64; 3]) -> [[f64; 3]; 3] {
@@ -181,9 +201,9 @@ impl SO3 {
 
     pub fn vee(skew: &[[f64; 3]; 3]) -> [f64; 3] {
         [
-            0.5 * (skew[2][1] - skew[1][2]),
-            0.5 * (skew[0][2] - skew[2][0]),
-            0.5 * (skew[1][0] - skew[0][1]),
+            0.5 * skew[2][1] - 0.5 * skew[1][2],
+            0.5 * skew[0][2] - 0.5 * skew[2][0],
+            0.5 * skew[1][0] - 0.5 * skew[0][1],
         ]
     }
 
@@ -191,17 +211,19 @@ impl SO3 {
         if !vec3_all_finite(omega) {
             return Err(LieError::NonFiniteInput);
         }
-        let theta_sq = vec3_norm_sq(omega);
-        if !theta_sq.is_finite() {
+        let (theta, u) = vec3_norm_and_unit(omega);
+        if !theta.is_finite() {
             return Err(LieError::NonFiniteInput);
         }
-        let half_theta_sq = 0.25 * theta_sq;
-        let half_theta = half_theta_sq.sqrt();
+        let half_theta = 0.5 * theta;
         let w = half_theta.cos();
-        let scale = 0.5 * sin_over_theta(half_theta_sq);
-        let x = scale * omega[0];
-        let y = scale * omega[1];
-        let z = scale * omega[2];
+        let (x, y, z) = if theta < SMALL_ANGLE_THRESHOLD {
+            let scale = 0.5 * sin_over_theta(half_theta * half_theta);
+            (scale * omega[0], scale * omega[1], scale * omega[2])
+        } else {
+            let sin_half = half_theta.sin();
+            (sin_half * u[0], sin_half * u[1], sin_half * u[2])
+        };
         let norm = (w * w + x * x + y * y + z * z).sqrt();
         Ok(Self {
             w: w / norm,
@@ -240,17 +262,35 @@ impl SO3 {
         if !vec3_all_finite(omega) {
             return Err(LieError::NonFiniteInput);
         }
-        let theta_sq = vec3_norm_sq(omega);
-        if !theta_sq.is_finite() {
+        let (theta, u) = vec3_norm_and_unit(omega);
+        if !theta.is_finite() {
             return Err(LieError::NonFiniteInput);
         }
-        let skew = Self::hat(omega);
-        let skew_sq = mat3_mul(&skew, &skew);
-        let c1 = one_minus_cos_over_theta_sq(theta_sq);
-        let c2 = theta_minus_sin_over_theta_cubed(theta_sq);
-        let term1 = mat3_scale(c1, &skew);
-        let term2 = mat3_scale(c2, &skew_sq);
-        Ok(mat3_add(&mat3_identity(), &mat3_add(&term1, &term2)))
+        if theta < SMALL_ANGLE_THRESHOLD {
+            let theta_sq = theta * theta;
+            let skew = Self::hat(omega);
+            let skew_sq = mat3_mul(&skew, &skew);
+            let c1 = one_minus_cos_over_theta_sq(theta_sq);
+            let c2 = theta_minus_sin_over_theta_cubed(theta_sq);
+            let term1 = mat3_scale(c1, &skew);
+            let term2 = mat3_scale(c2, &skew_sq);
+            return Ok(mat3_add(&mat3_identity(), &mat3_add(&term1, &term2)));
+        }
+        let inv_theta = 1.0 / theta;
+        let sinc = theta.sin() * inv_theta;
+        let sin_half = (0.5 * theta).sin();
+        let coeff_u = (2.0 * sin_half * sin_half) * inv_theta;
+        let unit_skew = Self::hat(&u);
+        let unit_skew_sq = mat3_mul(&unit_skew, &unit_skew);
+        let uu = mat3_outer(&u);
+        let out = mat3_add(
+            &mat3_sub(&uu, &mat3_scale(sinc, &unit_skew_sq)),
+            &mat3_scale(coeff_u, &unit_skew),
+        );
+        if !mat3_all_finite(&out) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(out)
     }
 
     pub fn right_jacobian(omega: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
@@ -261,17 +301,38 @@ impl SO3 {
         if !vec3_all_finite(omega) {
             return Err(LieError::NonFiniteInput);
         }
-        let theta_sq = vec3_norm_sq(omega);
-        if !theta_sq.is_finite() {
+        let (theta, u) = vec3_norm_and_unit(omega);
+        if !theta.is_finite() {
             return Err(LieError::NonFiniteInput);
         }
-        let theta = theta_sq.sqrt();
-        let coeff = half_theta_cot_half_theta_coeff(theta)?;
-        let skew = Self::hat(omega);
-        let skew_sq = mat3_mul(&skew, &skew);
-        let term1 = mat3_scale(-0.5, &skew);
-        let term2 = mat3_scale(coeff, &skew_sq);
-        Ok(mat3_add(&mat3_identity(), &mat3_add(&term1, &term2)))
+        if theta < SMALL_ANGLE_THRESHOLD {
+            let coeff = half_theta_cot_half_theta_coeff(theta)?;
+            let skew = Self::hat(omega);
+            let skew_sq = mat3_mul(&skew, &skew);
+            let term1 = mat3_scale(-0.5, &skew);
+            let term2 = mat3_scale(coeff, &skew_sq);
+            return Ok(mat3_add(&mat3_identity(), &mat3_add(&term1, &term2)));
+        }
+        let half = 0.5 * theta;
+        let sin_half = half.sin();
+        if sin_half.abs() <= JACOBIAN_SINGULARITY_TOL {
+            return Err(LieError::JacobianSingularity { angle: theta });
+        }
+        let gamma = (half * half.cos()) / sin_half;
+        if !gamma.is_finite() {
+            return Err(LieError::JacobianSingularity { angle: theta });
+        }
+        let unit_skew = Self::hat(&u);
+        let unit_skew_sq = mat3_mul(&unit_skew, &unit_skew);
+        let uu = mat3_outer(&u);
+        let out = mat3_sub(
+            &mat3_sub(&uu, &mat3_scale(gamma, &unit_skew_sq)),
+            &mat3_scale(half, &unit_skew),
+        );
+        if !mat3_all_finite(&out) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(out)
     }
 
     pub fn right_jacobian_inv(omega: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
@@ -328,5 +389,21 @@ impl SO3 {
 
     pub fn jacobian_rminus_rhs(&self, other: &Self) -> Result<[[f64; 3]; 3], LieError> {
         Ok(mat3_neg(&Self::left_jacobian_inv(&self.rminus(other))?))
+    }
+
+    pub fn jacobian_lplus_lhs(delta: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
+        Self::left_jacobian(delta)
+    }
+
+    pub fn jacobian_lplus_rhs(delta: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
+        Ok(Self::exp(delta)?.adjoint())
+    }
+
+    pub fn jacobian_lminus_lhs(&self, other: &Self) -> Result<[[f64; 3]; 3], LieError> {
+        Self::left_jacobian_inv(&self.lminus(other))
+    }
+
+    pub fn jacobian_lminus_rhs(&self, other: &Self) -> Result<[[f64; 3]; 3], LieError> {
+        Ok(mat3_neg(&Self::right_jacobian_inv(&self.lminus(other))?))
     }
 }

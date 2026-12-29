@@ -2,10 +2,10 @@ use crate::error::LieError;
 use crate::lie::mat::{
     mat3_add, mat3_mul, mat3_mul_vec, mat3_neg, mat3_scale, mat3_zero, mat4_all_finite,
     mat6_all_finite, mat6_from_blocks, mat6_identity, mat6_neg, vec3_add, vec3_all_finite,
-    vec3_neg, vec3_norm_sq, vec6_all_finite,
+    vec3_neg, vec3_norm_and_unit, vec6_all_finite,
 };
 use crate::lie::so3::SO3;
-use crate::lie::taylor::se3_q_coeffs;
+use crate::lie::taylor::{se3_q_coeffs, SMALL_ANGLE_THRESHOLD};
 
 const TRANSFORM_BOTTOM_ROW_TOL: f64 = 1e-6;
 
@@ -163,29 +163,58 @@ impl SE3 {
     }
 
     fn left_q_block(rho: &[f64; 3], theta: &[f64; 3]) -> Result<[[f64; 3]; 3], LieError> {
-        let theta_sq = vec3_norm_sq(theta);
-        if !theta_sq.is_finite() {
+        let (angle, u) = vec3_norm_and_unit(theta);
+        if !angle.is_finite() {
             return Err(LieError::NonFiniteInput);
         }
-        let (c1, c2, c3) = se3_q_coeffs(theta_sq);
-        let omega = SO3::hat(theta);
         let p = SO3::hat(rho);
-        let omega2 = mat3_mul(&omega, &omega);
-        let op = mat3_mul(&omega, &p);
-        let po = mat3_mul(&p, &omega);
-        let opo = mat3_mul(&op, &omega);
-        let o2p = mat3_mul(&omega2, &p);
-        let po2 = mat3_mul(&p, &omega2);
-        let opo2 = mat3_mul(&op, &omega2);
-        let o2po = mat3_mul(&o2p, &omega);
+        if angle < SMALL_ANGLE_THRESHOLD {
+            let (c1, c2, c3) = se3_q_coeffs(angle * angle);
+            let omega = SO3::hat(theta);
+            let omega2 = mat3_mul(&omega, &omega);
+            let op = mat3_mul(&omega, &p);
+            let po = mat3_mul(&p, &omega);
+            let opo = mat3_mul(&op, &omega);
+            let o2p = mat3_mul(&omega2, &p);
+            let po2 = mat3_mul(&p, &omega2);
+            let opo2 = mat3_mul(&op, &omega2);
+            let o2po = mat3_mul(&o2p, &omega);
 
-        let term0 = mat3_scale(0.5, &p);
-        let term1 = mat3_scale(c1, &mat3_add(&mat3_add(&op, &po), &opo));
-        let term2 = mat3_scale(
-            c2,
-            &mat3_add(&mat3_add(&o2p, &po2), &mat3_scale(-3.0, &opo)),
-        );
-        let term3 = mat3_scale(c3, &mat3_add(&opo2, &o2po));
+            let term0 = mat3_scale(0.5, &p);
+            let term1 = mat3_scale(c1, &mat3_add(&mat3_add(&op, &po), &opo));
+            let term2 = mat3_scale(
+                c2,
+                &mat3_add(&mat3_add(&o2p, &po2), &mat3_scale(-3.0, &opo)),
+            );
+            let term3 = mat3_scale(c3, &mat3_add(&opo2, &o2po));
+            return Ok(mat3_add(
+                &mat3_add(&term0, &term1),
+                &mat3_add(&term2, &term3),
+            ));
+        }
+
+        let inv_t = 1.0 / angle;
+        let sin_half_inv = (0.5 * angle).sin() * inv_t;
+        let sin_t = angle.sin();
+        let cos_t = angle.cos();
+
+        let alpha_p = 2.0 * sin_half_inv * sin_half_inv;
+        let alpha_up = inv_t * (1.0 - sin_t * inv_t);
+        let alpha_upu = 4.0 * sin_half_inv * sin_half_inv - sin_t * inv_t;
+        let alpha_3 = inv_t * (1.0 + 0.5 * cos_t - 1.5 * sin_t * inv_t);
+
+        let unit_skew = SO3::hat(&u);
+        let u2 = mat3_mul(&unit_skew, &unit_skew);
+        let up = mat3_mul(&unit_skew, &p);
+        let pu = mat3_mul(&p, &unit_skew);
+        let upu = mat3_mul(&up, &unit_skew);
+        let upu2 = mat3_mul(&up, &u2);
+        let u2pu = mat3_mul(&mat3_mul(&u2, &p), &unit_skew);
+
+        let term0 = mat3_scale(alpha_p, &p);
+        let term1 = mat3_scale(alpha_up, &mat3_add(&up, &pu));
+        let term2 = mat3_scale(alpha_upu, &upu);
+        let term3 = mat3_scale(alpha_3, &mat3_add(&upu2, &u2pu));
         Ok(mat3_add(
             &mat3_add(&term0, &term1),
             &mat3_add(&term2, &term3),
@@ -234,19 +263,35 @@ impl SE3 {
     }
 
     pub fn rplus(&self, delta: &[f64; 6]) -> Result<Self, LieError> {
-        Ok(self.compose(&Self::exp(delta)?))
+        let composed = self.compose(&Self::exp(delta)?);
+        if !vec3_all_finite(&composed.translation) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(composed)
     }
 
     pub fn rminus(&self, other: &Self) -> Result<[f64; 6], LieError> {
-        other.inverse().compose(self).log()
+        let rel = other.inverse().compose(self);
+        if !vec3_all_finite(&rel.translation) {
+            return Err(LieError::NonFiniteInput);
+        }
+        rel.log()
     }
 
     pub fn lplus(delta: &[f64; 6], t: &Self) -> Result<Self, LieError> {
-        Ok(Self::exp(delta)?.compose(t))
+        let composed = Self::exp(delta)?.compose(t);
+        if !vec3_all_finite(&composed.translation) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(composed)
     }
 
     pub fn lminus(&self, other: &Self) -> Result<[f64; 6], LieError> {
-        self.compose(&other.inverse()).log()
+        let rel = self.compose(&other.inverse());
+        if !vec3_all_finite(&rel.translation) {
+            return Err(LieError::NonFiniteInput);
+        }
+        rel.log()
     }
 
     pub fn jacobian_compose_lhs(&self, rhs: &Self) -> [[f64; 6]; 6] {
@@ -279,7 +324,11 @@ impl SE3 {
     }
 
     pub fn jacobian_rplus_lhs(delta: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
-        Ok(Self::exp(delta)?.inverse().adjoint())
+        let ad = Self::exp(delta)?.inverse().adjoint();
+        if !mat6_all_finite(&ad) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(ad)
     }
 
     pub fn jacobian_rplus_rhs(delta: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
@@ -294,5 +343,27 @@ impl SE3 {
     pub fn jacobian_rminus_rhs(&self, other: &Self) -> Result<[[f64; 6]; 6], LieError> {
         let tau = self.rminus(other)?;
         Ok(mat6_neg(&Self::left_jacobian_inv(&tau)?))
+    }
+
+    pub fn jacobian_lplus_lhs(delta: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        Self::left_jacobian(delta)
+    }
+
+    pub fn jacobian_lplus_rhs(delta: &[f64; 6]) -> Result<[[f64; 6]; 6], LieError> {
+        let ad = Self::exp(delta)?.adjoint();
+        if !mat6_all_finite(&ad) {
+            return Err(LieError::NonFiniteInput);
+        }
+        Ok(ad)
+    }
+
+    pub fn jacobian_lminus_lhs(&self, other: &Self) -> Result<[[f64; 6]; 6], LieError> {
+        let tau = self.lminus(other)?;
+        Self::left_jacobian_inv(&tau)
+    }
+
+    pub fn jacobian_lminus_rhs(&self, other: &Self) -> Result<[[f64; 6]; 6], LieError> {
+        let tau = self.lminus(other)?;
+        Ok(mat6_neg(&Self::right_jacobian_inv(&tau)?))
     }
 }
