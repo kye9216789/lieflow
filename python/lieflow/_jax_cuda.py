@@ -54,7 +54,9 @@ def _checked(value, status, dtype):
     return jnp.where((status == 0) & jnp.isfinite(y), y, jnp.nan)
 
 
-def group(width, *args):
+def group(width, *args, log=False):
+    name = "group_log" if log else "group"
+    cols = width if log else width + 1
     dtype = jnp.result_type(*args)
     work = jnp.promote_types(dtype, jnp.float32)
     lead = jnp.broadcast_shapes(*(x.shape[:-1] for x in args))
@@ -67,12 +69,12 @@ def group(width, *args):
 
     @jax.custom_vjp
     def apply(*xs):
-        (y,), status = _call("group_fwd", xs, [(n, width + 1)], (n,), **attrs)
+        (y,), status = _call(name + "_fwd", xs, [(n, cols)], (n,), **attrs)
         return _checked(y, status[:, None], dtype)
 
     def backward(xs, bar):
         grads, status = _call(
-            "group_vjp",
+            name + "_vjp",
             (*xs, bar.astype(work)),
             [x.shape for x in reversed(xs)],
             (n,),
@@ -81,7 +83,7 @@ def group(width, *args):
         return tuple(_checked(g, status[:, None], work) for g in reversed(grads))
 
     apply.defvjp(lambda *xs: (apply(*xs), xs), backward)
-    return apply(*inputs).reshape(lead + (width + 1,))
+    return apply(*inputs).reshape(lead + (cols,))
 
 
 def spline(p, order, left, k, b, d, u):

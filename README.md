@@ -108,7 +108,22 @@ loss.backward()
 
 Torch and JAX provide `so3_exp`, `so3_rplus`, `se3_exp`, `se3_rplus`, `split_se3_rplus` and `rot6d_to_quat`. Tangents use translation followed by rotation. Split translation increments are world vectors. Rotation 6D inputs represent two independent matrix columns. Zero or collinear columns have no unique rotation. Quaternion outputs are scalar first and their sign can change across matrix conversion branches. Jet calls accept an optional tangent and differentiate through ambient controls. Use JAX `vmap` for independent SE3 splines.
 
-With `maturin develop --release --features cuda`, keep all inputs on the same CUDA device. BF16 group inputs promote to FP32. CUDA exponential and retraction kernels support first-order reverse mode only. Warm up before CUDA Graph capture. For GPU verification run `PYTHONSAFEPATH=1 TRITON_DEFAULT_FP_FUSION=1 pytest tests/python/test_cuda_torch.py tests/python/test_cuda_g4.py` on a CUDA host. Run `cargo bench -p lieflow-core --all-features --bench core_suite -- fit_lsq` to measure the online and 256-chunk workloads.
+With `maturin develop --release --features cuda`, keep all inputs on the same CUDA device. BF16 group inputs promote to FP32. CUDA exponential, retraction, logarithm and right-difference kernels support first-order reverse mode only. Warm up before CUDA Graph capture. For GPU verification run `PYTHONSAFEPATH=1 TRITON_DEFAULT_FP_FUSION=1 pytest tests/python/test_cuda_torch.py tests/python/test_cuda_g4.py tests/python/test_cuda_g6.py` on a CUDA host. Run `cargo bench -p lieflow-core --all-features --bench core_suite -- fit_lsq` to measure the online and 256-chunk workloads.
+
+### Flow matching on poses
+
+NumPy, Torch and JAX expose `so3_log(q)`, `se3_log(pose)`, `so3_rminus(target, base)`, `se3_rminus(target, base)` and `split_se3_rminus(target, base)`. Leading dimensions broadcast for differences. Supply nonzero scalar-first quaternions with four coordinates or poses with seven coordinates. Outputs have three or six coordinates. The principal rotation has length at most π. At exactly π the quaternion vector selects the axis and the logarithm is discontinuous across the cut.
+
+```python
+import lieflow.torch as lf
+
+velocity = lf.se3_rminus(target, base)
+interpolated = lf.se3_rplus(base, tau * velocity)
+residual = lf.se3_rminus(prediction, interpolated)
+loss = residual.square().sum(-1).mean()
+```
+
+Here `tau` is scalar or has a trailing singleton dimension. SE3 uses the body twist of the relative pose. For linear world-frame translation use `split_se3_rminus` and `split_se3_rplus` together. CPU Torch and JAX support forward and reverse differentiation. CUDA uses first-order reverse mode with ambient quaternion and translation gradients.
 
 PyTorch differentiable `chronopath` jets (reverse-mode VJP & forward-mode JVP):
 

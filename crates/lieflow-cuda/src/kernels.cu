@@ -114,7 +114,16 @@ TT D Pose<T> exponential(X<T> x) {
 }
 TT D X<T> logarithm(Pose<T> g) {
   T n = norm(g.q), a = 2 * atan2(n, abs(g.r));
-  auto w = g.q * ((g.r < 0 ? -1 : 1) * (n == 0 ? T(2) : a / n));
+  T factor;
+  if (small(a)) {
+    T r = n / abs(g.r), z = r * r;
+    factor = (2 / abs(g.r)) *
+             (1 + z * (T(-1. / 3) + z * (T(1. / 5) +
+                          z * (T(-1. / 7) + z * T(1. / 9)))));
+  } else {
+    factor = a / n;
+  }
+  auto w = g.q * (g.r < 0 ? -factor : factor);
   T z = a * a;
   T b = small(a) ? T(1. / 12) + z * (T(1. / 720) +
                                      z * (T(1. / 30240) + z * T(1. / 1209600)))
@@ -454,3 +463,53 @@ TT D void group_pose(Config c, Buffers<T> b, int i) {
     if (!isfinite(out[k])) atomicOr(b.status, 4u);
 }
 BOTH(group_pose)
+
+TT D Pose<T> normalized_pose(const T *a, int d, T &scale, T &length) {
+  scale = max(max(abs(a[0]), abs(a[1])), max(abs(a[2]), abs(a[3])));
+  Pose<T> p = {a[0] / scale, {a[1] / scale, a[2] / scale, a[3] / scale},
+               d == 6 ? read3(a + 4) : V<T>{}};
+  length = sqrt(p.r * p.r + dot(p.q, p.q));
+  return {p.r / length, p.q * (1 / length), p.t};
+}
+
+TT D void ambient(Pose<T> p, T scale, T length, X<T> g, T *out, int d) {
+  auto w = g.w * (2 / length);
+  out[0] = -dot(p.q, w) / scale;
+  auto v = w * p.r + cross(p.q, w);
+  out[1] = v.x / scale;
+  out[2] = v.y / scale;
+  out[3] = v.z / scale;
+  if (d == 6) p.rot(g.v).save(out + 4);
+}
+
+template <class T, bool Back>
+D void log_map(Config c, Buffers<T> b, int i) {
+  if (i >= c.n) return;
+  int j = i * (c.d + 1), k = i * c.d;
+  T st, lt, sb, lb;
+  auto target = normalized_pose(b.delta + j, c.d, st, lt);
+  Pose<T> base, rel = target;
+  if (c.basebatch) {
+    base = normalized_pose(b.base + j, c.d, sb, lb);
+    Pose<T> inv = {base.r, base.q * (-1), {}};
+    rel = inv * target;
+    rel.t = inv.rot(target.t - base.t);
+  }
+  auto x = logarithm(rel);
+  if (Back) {
+    auto g = twist(b.out + k, c.d);
+    ambient(target, st, lt, jrT(x, g, true), b.gd + j, c.d);
+    if (c.basebatch)
+      ambient(base, sb, lb, jrT(x * T(-1), g, true) * T(-1), b.eta + j, c.d);
+  } else {
+    x.save(b.out + k, c.d);
+  }
+  for (int h = 0; h < c.d + Back; ++h)
+    if (Back ? (!isfinite(b.gd[j + h]) || (c.basebatch && !isfinite(b.eta[j + h])))
+             : !isfinite(b.out[k + h]))
+      atomicOr(b.status + ((c.kbatch & 4) ? i : 0), 4u);
+}
+TT D void group_log(Config c, Buffers<T> b, int i) { log_map<T, false>(c, b, i); }
+TT D void group_log_vjp(Config c, Buffers<T> b, int i) { log_map<T, true>(c, b, i); }
+BOTH(group_log)
+BOTH(group_log_vjp)

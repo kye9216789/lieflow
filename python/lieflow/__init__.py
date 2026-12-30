@@ -683,6 +683,9 @@ __all__ = [
     "so3_exp",
     "so3_jet_jacobian_csr",
     "so3_log",
+    "so3_rminus",
+    "se3_rminus",
+    "split_se3_rminus",
     "so3_rplus",
     "so3_to_matrix",
     "uniform_clamped_knots",
@@ -690,3 +693,27 @@ __all__ = [
     "vjp_se3_jets_from_tangent",
     "vjp_so3_jets_from_tangent",
 ]
+
+
+def _rminus(target, base, width, split=False):
+    from . import _groups
+
+    target, base = (np.asarray(x, dtype=np.float64) for x in (target, base))
+    if target.shape[-1:] != (width,) or base.shape[-1:] != (width,):
+        raise ValueError("Invalid pose dimension")
+    for pose in (target, base):
+        if not np.isfinite(pose).all() or not pose[..., :4].any(axis=-1).all():
+            raise LieError("Expected finite poses with nonzero quaternions")
+    return _groups.log(np, target, base, split)
+
+
+def so3_rminus(target: ArrayLike, base: ArrayLike) -> NDArray[np.float64]:
+    return _rminus(target, base, 4)
+
+
+def se3_rminus(target: ArrayLike, base: ArrayLike) -> NDArray[np.float64]:
+    return _rminus(target, base, 7)
+
+
+def split_se3_rminus(target: ArrayLike, base: ArrayLike) -> NDArray[np.float64]:
+    return _rminus(target, base, 7, True)

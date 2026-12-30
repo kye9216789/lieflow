@@ -159,7 +159,7 @@ static Error *handle(Frame *f, int kind, int back) {
                ? error(f, 13, msg)
                : NULL;
   Attrs a = f->attrs;
-  int group = kind == 3, r3 = kind == 2;
+  int log_map = kind == 4, group = kind >= 3, r3 = kind == 2;
   REQUIRE(a.size >= sizeof(Attrs) && a.count == (group ? 2 : 3));
   int base = group ? attribute(a, 0, "has_base") : !r3;
   int p = group ? 0 : attribute(a, 0, "degree"),
@@ -193,7 +193,7 @@ static Error *handle(Frame *f, int kind, int back) {
     TAKE(in, i++, 0, t, -1, n + p + 1);
   if (base)
     TAKE(in, i++, 1, t, n, d + 1);
-  TAKE(in, i++, 2, t, n, d);
+  TAKE(in, i++, 2, t, n, d + log_map);
   if (!group) {
     Buffer *u = buffer(in, i);
     REQUIRE(u);
@@ -202,10 +202,10 @@ static Error *handle(Frame *f, int kind, int back) {
     m = q;
     TAKE(in, i++, 3, t, -1, m);
   }
-  int rows = group ? n : m, cols = group ? d + 1 : r3 ? 12 : 34;
+  int rows = group ? n : m, cols = group ? d + 1 - log_map : r3 ? 12 : 34;
   if (back) {
     TAKE(in, i++, 6, t, rows, cols);
-    TAKE(out, j++, 8, t, n, d);
+    TAKE(out, j++, 8, t, n, d + log_map);
     if (group && base) {
       TAKE(out, j++, 7, t, n, d + 1);
     }
@@ -222,7 +222,7 @@ static Error *handle(Frame *f, int kind, int back) {
   TAKE(out, j++, 10, 4, -1, group ? n : 1);
   if (!b || !n)
     return NULL;
-  int config[] = {group ? 1 : b, group ? b * n : n,   m,    p,       order,
+  int config[] = {group ? 1 : b, group ? b * n : n,   m,    p,       log_map ? 1 : order,
                   r3 ? 0 : d,    5 + 2 * (kind == 1), base, t == 12, back};
   Stream stream = {sizeof(Stream), NULL, f->ctx, NULL};
   REQUIRE(api->get && f->ctx);
@@ -244,12 +244,14 @@ TARGET(jets, 0)
 TARGET(left_jets, 1)
 TARGET(r3_jets, 2)
 TARGET(group, 3)
+TARGET(group_log, 4)
 void *lf_target(size_t index, const char *src) {
   static Error *(*handlers[])(Frame *) = {
       lieflow_cuda_jets_fwd,      lieflow_cuda_jets_vjp,
       lieflow_cuda_left_jets_fwd, lieflow_cuda_left_jets_vjp,
       lieflow_cuda_r3_jets_fwd,   lieflow_cuda_r3_jets_vjp,
-      lieflow_cuda_group_fwd,     lieflow_cuda_group_vjp};
+      lieflow_cuda_group_fwd,     lieflow_cuda_group_vjp,
+      lieflow_cuda_group_log_fwd, lieflow_cuda_group_log_vjp};
   atomic_store(&source, src);
-  return index < 8 ? (void *)handlers[index] : NULL;
+  return index < 10 ? (void *)handlers[index] : NULL;
 }

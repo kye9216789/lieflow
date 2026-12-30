@@ -207,6 +207,17 @@ x=j.arange(24).reshape(4,6)*.01
 f=jax.jit(lambda x:lf.split_se3_eval_jets(3,k,lf.se3_exp(x),params=j.linspace(.1,.9,32)))
 for _ in range(5):
     y=jax.block_until_ready(f(x))
+def loss(x):
+    a=lf.se3_exp(x)
+    b=lf.se3_exp(-x)
+    truth=lf.se3_rplus(b,.6*lf.se3_rminus(a,b))
+    for _ in range(4):
+        b=lf.se3_rplus(b,.2*lf.se3_rminus(a,b))
+    return (lf.se3_rminus(b,truth)**2).sum()+lf.se3_log(a).sum()
+run=jax.jit(jax.value_and_grad(loss))
+for _ in range(5):
+    z=jax.block_until_ready(run(x))
+y=tuple(y)+z
 assert sys.modules['torch'] is None
 np.save(sys.argv[1],np.concatenate([np.ravel(a) for a in y]))
 """
@@ -241,16 +252,19 @@ def test_group_broadcast_empty_and_bf16():
 
 
 @pytest.mark.parametrize("mismatch", ["width", "dtype", "shape", "count"])
-def test_invalid_ffi(mismatch):
+@pytest.mark.parametrize("log", [False, True])
+def test_invalid_ffi(mismatch, log):
     from lieflow import _jax_cuda
 
     _jax_cuda._register()
     shapes = [
-        jax.ShapeDtypeStruct((2, 5 if mismatch == "shape" else 4), DT),
+        jax.ShapeDtypeStruct((2, 5 if mismatch == "shape" else 4 - int(log)), DT),
         jax.ShapeDtypeStruct((2,), jnp.int32),
     ]
-    call = jax.ffi.ffi_call("lieflow_cuda_group_fwd", shapes)
-    x = jnp.ones((2, 3), jnp.int32 if mismatch == "dtype" else DT)
+    call = jax.ffi.ffi_call(
+        "lieflow_cuda_group_log_fwd" if log else "lieflow_cuda_group_fwd", shapes
+    )
+    x = jnp.ones((2, 3 + int(log)), jnp.int32 if mismatch == "dtype" else DT)
     args = (x, x) if mismatch == "count" else (x,)
     with pytest.raises(jax.errors.JaxRuntimeError, match="invalid lieflow FFI"):
         jax.block_until_ready(
@@ -281,3 +295,67 @@ def test_empty_and_zero_pullback(fn):
             with jax.default_device(cpu):
                 ref = grad(*jax.device_put((b, d * 0, q), cpu))
             compare(result, ref)
+
+
+@pytest.mark.parametrize(
+    "name", ["so3_log", "se3_log", "so3_rminus", "se3_rminus", "split_se3_rminus"]
+)
+def test_log_map(name):
+    from g6_flow import poses
+
+    fn = getattr(lf, name)
+    d = 4 if name.startswith("so3") else 7
+    a = jnp.asarray(poses()[:, :d], dtype=DT)
+    b = jnp.eye(d, dtype=DT)[0]
+    args = (a,) if name.endswith("log") else (a, b)
+
+    def evaluate(*xs):
+        y, pull = jax.vjp(fn, *xs)
+        return y, pull(jnp.linspace(-0.7, 1.1, y.size, dtype=y.dtype).reshape(y.shape))
+
+    y = audit(evaluate, args, "group_log_fwd", "group_log_vjp")
+    cpu = jax.devices("cpu")[0]
+    with jax.default_device(cpu):
+        compare(y, jax.jit(evaluate)(*jax.device_put(args, cpu)))
+    with pytest.raises((TypeError, NotImplementedError)):
+        jax.jvp(fn, args, jax.tree.map(jnp.ones_like, args))
+    low = tuple(x.astype(jnp.bfloat16) for x in args)
+    compare(jax.jit(fn)(*low), fn(*(x.astype(jnp.float32) for x in low)), 0.015)
+    assert jax.jit(fn)(a[None][:0], *args[1:]).shape == (0, len(a), d - 1)
+    batch = jnp.broadcast_to(a, (4, 256, *a.shape))
+    for axes in [(0,)] if len(args) == 1 else [(0, None), (None, 0), (0, 0)]:
+        inputs = tuple(
+            jnp.broadcast_to(x, (4, 256, *x.shape)) if ax == 0 else x
+            for ax, x in zip(axes, args)
+        )
+        nested = jax.vmap(jax.vmap(fn, axes), axes)
+        compare(
+            audit(nested, inputs, "group_log_fwd"),
+            jnp.broadcast_to(y[0], (*batch.shape[:-1], d - 1)),
+        )
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_flow_matching(split):
+    from g6_flow import flow
+
+    k, b, d, u = data()
+    args = b, lf.se3_rplus(b, d), u, k
+
+    def loss(b, target, u, k):
+        return flow(lf, split, k, b, target, u)
+
+    run = jax.value_and_grad(loss, (0, 1, 2))
+    result = audit(run, args, "group_log_fwd", "group_log_vjp", "jets_vjp")
+    cpu = jax.devices("cpu")[0]
+    with jax.default_device(cpu):
+        compare(result, jax.jit(run)(*jax.device_put(args, cpu)))
+
+
+def test_log_scale():
+    from g6_flow import poses
+
+    a = jnp.asarray(poses()[:, :4], dtype=DT)
+    grad = jax.jit(jax.grad(lambda q, weight: lf.so3_log(q).sum() * weight))
+    for scale in [1e-200, 1e200] if X64 else [1e-30, 1e30]:
+        compare(grad(a * scale, scale), grad(a, 1.0))

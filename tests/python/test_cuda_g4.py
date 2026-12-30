@@ -107,7 +107,7 @@ def test_policy_cuda(split):
     check_cupti(step)
 
 
-def check_cupti(step):
+def check_cupti(step, *required):
     from torch.profiler import profile, ProfilerActivity, record_function
 
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
@@ -121,7 +121,8 @@ def check_cupti(step):
         if e.device_type == torch.autograd.DeviceType.CUDA
         or (e.time_range.start >= scope.start and e.time_range.end <= scope.end)
     ]
-    assert any("group_pose_kernel" in name for name in names)
+    for kernel in ("group_pose_kernel", *required):
+        assert any(kernel in name for name in names), kernel
     assert not any(
         token in name
         for name in names

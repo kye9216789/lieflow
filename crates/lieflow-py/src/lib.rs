@@ -1468,6 +1468,10 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "cuda")]
     {
         m.add_function(wrap_pyfunction!(
+            lieflow_cuda::tensors::_cuda_group_log_tensors,
+            m
+        )?)?;
+        m.add_function(wrap_pyfunction!(
             lieflow_cuda::tensors::_cuda_group_tensors,
             m
         )?)?;

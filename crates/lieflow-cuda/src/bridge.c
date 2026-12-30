@@ -8,7 +8,7 @@
 
 typedef struct {
   int device, arch;
-  void *context, *module, *fn[12];
+  void *context, *module, *fn[16];
 } Cache;
 static Cache cache[64];
 static void *driver, *rtc;
@@ -80,12 +80,13 @@ static int compile(Cache *entry, const char *src, const char *path,
   CHECK(cuModuleLoadData(&entry->module, data));
   const char *functions[] = {"retract_ctrl",        "rel_twists",
                              "forward_jets",        "backward_sample_vjp",
-                             "pullback_delta_ctrl", "group_pose"};
+                             "pullback_delta_ctrl", "group_pose",
+                             "group_log", "group_log_vjp"};
   int (*load)(void *) = dlsym(driver, "cuFuncLoad");
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 16; i++) {
     char name[96];
-    snprintf(name, sizeof name, "%s_kernel_%s", functions[i % 6],
-             i < 6 ? "f32" : "f64");
+    snprintf(name, sizeof name, "%s_kernel_%s", functions[i % 8],
+             i < 8 ? "f32" : "f64");
     CHECK(cuModuleGetFunction(&entry->fn[i], entry->module, name));
     if (load)
       CHECK(load(entry->fn[i]));
@@ -170,7 +171,8 @@ static int launch(int device, uintptr_t stream, const int *c,
     return 0;
   if (c[3] == 0) {
     void *args[] = {(void *)c, (void *)buffers};
-    CHECK(cuLaunchKernel(entry->fn[c[8] ? 11 : 5], (n + 127) / 128, 1, 1, 128,
+    int index = (c[8] ? 8 : 0) + (c[4] ? 6 + c[9] : 5);
+    CHECK(cuLaunchKernel(entry->fn[index], (n + 127) / 128, 1, 1, 128,
                          1, 1, 0, (void *)stream, args, NULL));
     return 0;
   }
@@ -199,7 +201,7 @@ static int launch(int device, uintptr_t stream, const int *c,
       continue;
     if (!sizes[i] || (c[9] ? i == 2 : i >= 3))
       continue;
-    CHECK(cuLaunchKernel(entry->fn[i + (c[8] ? 6 : 0)], (sizes[i] + 127) / 128,
+    CHECK(cuLaunchKernel(entry->fn[i + (c[8] ? 8 : 0)], (sizes[i] + 127) / 128,
                          1, 1, 128, 1, 1, 0, (void *)stream, args, NULL));
   }
   return 0;

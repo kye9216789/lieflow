@@ -636,13 +636,13 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_prewarm"):
     _guard_cuda_vjp("r3_vjp", _r3_vjp)
 
 
-def _launch_group(base, x, bar=None):
-    width = x.shape[-1]
+def _launch_group(base, x, bar=None, log=False):
+    width = x.shape[-1] - int(log)
     if width not in (3, 6) or x.dtype not in (torch.float32, torch.float64):
         raise ValueError("Invalid group tangent")
-    shape = (*x.shape[:-1], width + 1)
+    shape = (*x.shape[:-1], width if log else width + 1)
     has_base = base.ndim != 1 or base.shape[0] != 0
-    if has_base and base.shape != shape:
+    if has_base and base.shape != (*x.shape[:-1], width + 1):
         raise ValueError("Invalid group base")
     if bar is not None and bar.shape != shape:
         raise ValueError("Invalid group cotangent")
@@ -659,10 +659,11 @@ def _launch_group(base, x, bar=None):
         result = (db, dx, status)
     if x.numel():
         with torch.cuda.device(x.device):
-            _core._cuda_group_tensors(
+            launch = _core._cuda_group_log_tensors if log else _core._cuda_group_tensors
+            launch(
                 x.device.index,
                 [
-                    x.numel() // width,
+                    x.numel() // x.shape[-1],
                     width,
                     int(has_base),
                     int(x.dtype == torch.float64),
@@ -702,6 +703,34 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_group_tensors")
             x.new_empty((1,), dtype=torch.uint32),
         )
 
+    @torch.library.custom_op("lieflow::group_log", mutates_args=(), device_types="cuda")
+    def _group_log(
+        base: torch.Tensor, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return _launch_group(base, x, log=True)
+
+    @_group_log.register_fake
+    def _fake_group_log(base, x):
+        return x.new_empty((*x.shape[:-1], x.shape[-1] - 1)), x.new_empty(
+            (1,), dtype=torch.uint32
+        )
+
+    @torch.library.custom_op(
+        "lieflow::group_log_vjp", mutates_args=(), device_types="cuda"
+    )
+    def _group_log_vjp(
+        base: torch.Tensor, x: torch.Tensor, bar: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return _launch_group(base, x, bar, log=True)
+
+    @_group_log_vjp.register_fake
+    def _fake_group_log_vjp(base, x, bar):
+        return (
+            torch.empty_like(base),
+            torch.empty_like(x),
+            x.new_empty((1,), dtype=torch.uint32),
+        )
+
     def _setup_group(ctx, inputs, output):
         ctx.save_for_backward(*inputs)
         ctx.mark_non_differentiable(output[1])
@@ -713,16 +742,23 @@ if hasattr(torch.library, "custom_op") and hasattr(_core, "_cuda_group_tensors")
         return db, dx
 
     _group.register_autograd(_back_group, setup_context=_setup_group)
-    _group_impl = torch._library.autograd.make_autograd_impl(
-        torch.ops.lieflow.group.default, _group
-    )
+    _guard_cuda_vjp("group", _group)
 
-    def _guard_group(keyset, base, x):
-        _reject_forward_ad(base, x)
-        return _group_impl(keyset, base, x)
+    def _back_log(ctx, bar, status):
+        if torch.is_grad_enabled():
+            raise NotImplementedError("CUDA group_log create_graph=True is unsupported")
+        db, dx, _ = _group_log_vjp(*ctx.saved_tensors, bar)
+        return db, dx
 
-    _cuda_dispatch.impl("group", _guard_group, "AutogradCUDA", with_keyset=True)
+    def _back_log_vjp(ctx, *bars):
+        raise NotImplementedError(
+            "CUDA group_log_vjp higher derivatives are unsupported"
+        )
 
+    _group_log.register_autograd(_back_log, setup_context=_setup_group)
+    _group_log_vjp.register_autograd(_back_log_vjp)
+    _guard_cuda_vjp("group_log", _group_log)
+    _guard_cuda_vjp("group_log_vjp", _group_log_vjp)
     _guard_cuda_vjp("group_vjp", _group_vjp)
 
 
@@ -1228,6 +1264,11 @@ def chronopath_split_se3_jets(
 
 __all__ = [
     "so3_exp",
+    "so3_log",
+    "so3_rminus",
+    "se3_log",
+    "se3_rminus",
+    "split_se3_rminus",
     "se3_exp",
     "so3_rplus",
     "se3_rplus",
@@ -1251,3 +1292,52 @@ __all__ = [
     "mask_where",
     "cuda_prewarm",
 ]
+
+
+def _log_map(target, width, base=None):
+    target = _real(target)
+    if not target.ndim or target.shape[-1] != width + 1:
+        raise ValueError("Invalid target pose")
+    if base is not None:
+        base = _real(base)
+        if not base.ndim or base.shape[-1] != width + 1 or base.device != target.device:
+            raise ValueError("Invalid base pose")
+        dtype = torch.promote_types(target.dtype, base.dtype)
+        target, base = torch.broadcast_tensors(target.to(dtype), base.to(dtype))
+    if not target.is_cuda:
+        return _groups.log(torch, target, base)
+    if not hasattr(_core, "_cuda_group_log_tensors") or not hasattr(
+        torch.library, "custom_op"
+    ):
+        raise RuntimeError(
+            "CUDA logs require lieflow-py/cuda and torch.library.custom_op"
+        )
+    if base is None:
+        base = target.new_empty((0,))
+    _reject_forward_ad(base, target)
+    return _group_log(
+        base.resolve_neg().contiguous(), target.resolve_neg().contiguous()
+    )[0]
+
+
+def split_se3_rminus(target, base):
+    if target.shape[-1:] != (7,) or base.shape[-1:] != (7,):
+        raise ValueError("Expected seven pose coordinates")
+    dp = _real(target)[..., 4:] - _real(base)[..., 4:]
+    return torch.cat((dp, so3_rminus(target[..., :4], base[..., :4])), -1)
+
+
+def so3_log(q):
+    return _log_map(q, 3)
+
+
+def so3_rminus(target, base):
+    return _log_map(target, 3, base)
+
+
+def se3_log(pose):
+    return _log_map(pose, 6)
+
+
+def se3_rminus(target, base):
+    return _log_map(target, 6, base)

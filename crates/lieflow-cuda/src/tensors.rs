@@ -108,6 +108,30 @@ pub fn _cuda_group_tensors(
     back: bool,
     nvrtc: &str,
 ) -> PyResult<()> {
+    group_launch(py, device, config, buffers, back, nvrtc, false)
+}
+
+#[pyfunction]
+pub fn _cuda_group_log_tensors(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 4],
+    buffers: Vec<Bound<'_, PyAny>>,
+    back: bool,
+    nvrtc: &str,
+) -> PyResult<()> {
+    group_launch(py, device, config, buffers, back, nvrtc, true)
+}
+
+fn group_launch(
+    py: Python<'_>,
+    device: i32,
+    config: [i32; 4],
+    buffers: Vec<Bound<'_, PyAny>>,
+    back: bool,
+    nvrtc: &str,
+    log: bool,
+) -> PyResult<()> {
     let [n, d, base, fp64] = config;
     if device < 0
         || !(1..=i32::MAX / 7).contains(&n)
@@ -127,15 +151,17 @@ pub fn _cuda_group_tensors(
         return Err(PyValueError::new_err("Invalid group buffers"));
     }
     let q = n * (d + 1);
+    let input = if log { q } else { n * d };
+    let output = if log { n * d } else { q };
     checked_launch(
         py,
         device,
-        [1, n, 0, 0, 0, d, 0, base, fp64],
+        [1, n, 0, 0, i32::from(log), d, 0, base, fp64],
         &buffers,
         back,
         nvrtc,
         false,
-        [0, q, n * d, 0, 0, 0, q, q, n * d, 0, 1],
+        [0, q, input, 0, 0, 0, output, q, input, 0, 1],
         Some(slots),
     )
 }
@@ -237,7 +263,10 @@ pub fn _cuda_xla_ffi_targets(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::
         fn lf_target(index: usize, source: *const c_char) -> *mut c_void;
     }
     let targets = pyo3::types::PyDict::new(py);
-    for (i, op) in ["jets", "left_jets", "r3_jets", "group"].iter().enumerate() {
+    for (i, op) in ["jets", "left_jets", "r3_jets", "group", "group_log"]
+        .iter()
+        .enumerate()
+    {
         for (j, phase) in ["fwd", "vjp"].iter().enumerate() {
             let capsule = unsafe {
                 let ptr = lf_target(

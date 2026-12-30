@@ -686,6 +686,11 @@ def chronopath_split_se3_jets(
 
 __all__ = [
     "so3_exp",
+    "so3_log",
+    "so3_rminus",
+    "se3_log",
+    "se3_rminus",
+    "split_se3_rminus",
     "se3_exp",
     "so3_rplus",
     "se3_rplus",
@@ -707,3 +712,45 @@ __all__ = [
     "eval_se3_jets",
     "eval_so3_jets",
 ]
+
+
+def _log_map(target, width, base=None):
+    args = (target,) if base is None else (base, target)
+    arrays = tuple(map(_as_real_float_array, args))
+    if any(x.shape[-1:] != (width + 1,) for x in arrays):
+        raise ValueError("Invalid pose dimension")
+    dtype = jnp.result_type(*arrays, jnp.float32)
+    return _jax_cuda.dispatch(
+        lambda *xs: _groups.log(jnp, *(x.astype(dtype) for x in reversed(xs))).astype(
+            jnp.result_type(*xs)
+        ),
+        partial(_jax_cuda.group, width, log=True),
+        *arrays,
+    )
+
+
+def split_se3_rminus(target, base):
+    target, base = map(_as_real_float_array, (target, base))
+    if target.shape[-1:] != (7,) or base.shape[-1:] != (7,):
+        raise ValueError("Expected seven pose coordinates")
+    dtype = jnp.result_type(target, base, jnp.float32)
+    dp = target[..., 4:].astype(dtype) - base[..., 4:].astype(dtype)
+    return jnp.concatenate((dp, so3_rminus(target[..., :4], base[..., :4])), -1).astype(
+        jnp.result_type(target, base)
+    )
+
+
+def so3_log(q):
+    return _log_map(q, 3)
+
+
+def so3_rminus(target, base):
+    return _log_map(target, 3, base)
+
+
+def se3_log(pose):
+    return _log_map(pose, 6)
+
+
+def se3_rminus(target, base):
+    return _log_map(target, 6, base)
