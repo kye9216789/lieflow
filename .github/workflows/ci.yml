@@ -145,15 +145,19 @@ jobs:
           python -m venv "$RUNNER_TEMP/lieflow-cuda-$GITHUB_RUN_ID"
           source "$RUNNER_TEMP/lieflow-cuda-$GITHUB_RUN_ID/bin/activate"
           trap 'rm -rf "$VIRTUAL_ENV"' EXIT
-          python -m pip install "maturin[patchelf]>=1.10,<2" numpy pytest torch
+          python -m pip install "maturin[patchelf]>=1.10,<2" numpy pytest torch "jax[cuda13]>=0.10.2"
           maturin develop --release --features cuda
           pytest tests/python/test_cuda_torch.py tests/python/test_cuda_g4.py --junitxml="$VIRTUAL_ENV/gpu.xml"
+          for mode in 0 1; do
+            JAX_ENABLE_X64="$mode" pytest -W error tests/python/test_cuda_jax.py --junitxml="$VIRTUAL_ENV/jax-$mode.xml"
+          done
           python - <<'PYTHON'
           import os
           import xml.etree.ElementTree as ET
-          report = ET.parse(os.path.join(os.environ["VIRTUAL_ENV"], "gpu.xml"))
-          assert sum(int(s.attrib["tests"]) for s in report.iter("testsuite")) > 0
-          assert not list(report.iter("skipped"))
+          for name in ("gpu.xml", "jax-0.xml", "jax-1.xml"):
+              report = ET.parse(os.path.join(os.environ["VIRTUAL_ENV"], name))
+              assert sum(int(s.attrib["tests"]) for s in report.iter("testsuite")) > 0
+              assert not list(report.iter("skipped"))
           PYTHON
 
   deny:

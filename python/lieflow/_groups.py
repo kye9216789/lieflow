@@ -53,7 +53,13 @@ def exp(xp, x, width):
     s = 0.5 + z * (-1 / 48 + z * (1 / 3840 + z * (-1 / 645120 + z * (1 / 185794560))))
     c = 1 + z * (-1 / 8 + z * (1 / 384 + z * (-1 / 46080 + z * (1 / 10321920))))
     safe_scale = xp.where(small, xp.ones_like(scale), scale)
-    scaled = w / safe_scale
+    if hasattr(w, "detach"):
+        scaled = w / safe_scale
+    else:
+        factor = xp.where(safe_scale > xp.finfo(w.dtype).max / 8, 0.125, 1.0)
+        ratio = (w * factor) / (safe_scale * factor)
+        correction = xp.where(xp.abs(w) == safe_scale, xp.sign(w) - ratio, 0.0)
+        scaled = ratio + _stop(correction)
     length = xp.sqrt(xp.where(small, xp.ones_like(scale), dot(scaled, scaled)))
     axis = scaled / length
     norm_secant = (scaled + _stop(scaled)) / (length + _stop(length))

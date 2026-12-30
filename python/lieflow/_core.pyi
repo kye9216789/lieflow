@@ -79,6 +79,7 @@ def eval_se3_jets_from_tangent(
     delta_ctrl: NDArray[np.float64],
     params: NDArray[np.float64],
     max_order: int,
+    *, left: bool = False,
 ) -> tuple[
     NDArray[np.float64],
     NDArray[np.float64],
@@ -113,6 +114,7 @@ def vjp_se3_jets_from_tangent(
     bar_vel: Optional[NDArray[np.float64]] = None,
     bar_acc: Optional[NDArray[np.float64]] = None,
     bar_jerk: Optional[NDArray[np.float64]] = None,
+    *, left: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 def jvp_so3_jets_from_tangent(
@@ -201,6 +203,7 @@ def fit_se3_lsq(
     *, split: bool = False,
 ) -> tuple[NDArray[np.float64], int, float, float, float, float, bool]: ...
 
+def _cuda_xla_ffi_targets() -> dict[str, object]: ...
 def _cuda_prewarm(device: int, nvrtc: str) -> None: ...
 def _cuda_launch_forward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str, *, left: bool = False) -> None: ...
 def _cuda_launch_backward_tensors(device: int, config: list[int], buffers: tuple[object, ...], nvrtc: str, *, left: bool = False) -> None: ...

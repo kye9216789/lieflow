@@ -144,6 +144,39 @@ grad_delta, grad_u = jax.grad(loss_fn, argnums=(0, 1))(
 )
 ```
 
+### JAX CUDA via XLA FFI v1
+
+On Linux, install a CUDA-enabled JAX and build with `maturin develop --release --features cuda`. The tested configuration uses JAX and jaxlib 0.12.1 with an NVIDIA RTX 4090. JAX needs its CUDA plugin and a compatible NVRTC shared library at runtime. Set `LIEFLOW_NVRTC` to the library path if automatic discovery fails. Neither Torch nor CUDA headers, nvcc or jaxlib headers are needed to build the extension.
+
+The same JAX calls select the CPU implementation or CUDA at lowering time. For example, with device arrays including `delta_ctrl` of shape `[B,N,6]`, run
+
+```python
+import jax
+import lieflow.jax as lf
+
+@jax.jit
+def evaluate(knots, controls, delta_ctrl, query):
+    return lf.chronopath_se3_jets(
+        3, knots, controls, delta_ctrl, s_query=query, frame="world"
+    )
+
+jets = evaluate(knots, controls, delta_ctrl, query)
+```
+
+Supply shared knots and queries or one row per batch. An unbatched path preserves the full query shape, including scalar queries. CUDA supports degrees 1–8 and orders 0–3. The handlers consume XLA device buffers on its active stream, with module compilation during initialization. BF16 kernel arguments promote to FP32 and results cast back. Device status failures produce NaNs in affected lanes while preserving the existing named tuples. Knots are treated as fixed for the CUDA pullback. Use first-order reverse mode for FFI operations. Forward-mode JVP is unsupported. Atomic gradient accumulation can vary in the last bits between runs.
+
+#### RTX 4090 steady-state measurements
+
+Run `JAX_ENABLE_X64=0 python scripts/bench_cuda_jax.py` and repeat with `JAX_ENABLE_X64=1`. Each entry is milliseconds per batch, measured as the median of five blocks of ten calls after five warmups, with synchronization at block boundaries. The workload evaluates world-frame cubic SE(3) jets through acceleration with 16 controls and 64 shared queries. The gradient step differentiates the sum of mean squared velocity and acceleration with respect to control increments. The GPU was shared, so these timings include contention.
+
+| Paths | FP32 forward | FP32 value and grad | FP64 forward | FP64 value and grad |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 0.136 | 0.244 | 0.354 | 0.961 |
+| 256 | 0.191 | 0.244 | 0.350 | 0.579 |
+| 512 | 0.241 | 0.352 | 0.358 | 1.024 |
+| 1024 | 0.247 | 0.579 | 0.465 | 1.792 |
+| 2048 | 0.356 | 0.693 | 0.918 | 3.404 |
+
 ### Split translation and rotation
 
 `SplitSE3Spline` uses the same scalar-first pose rows as `SE3Spline` (`qw, qx, qy, qz, px, py, pz`). The rotation follows the cumulative SO(3) spline. Translation follows a Euclidean B-spline with the same knots. A control perturbation adds its first three components directly to the position and applies its last three as a right rotation increment. The split pose Jacobian uses this same convention.

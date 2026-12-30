@@ -19,7 +19,7 @@ from lieflow._jets import (
 )
 import numpy as np
 
-from lieflow import _core
+from lieflow import _core, _jax_cuda
 
 
 def _as_c_f64(arr: Any) -> np.ndarray:
@@ -176,7 +176,7 @@ def _so3_jets_bwd(
 _so3_jets_impl.defvjp(_so3_jets_fwd, _so3_jets_bwd)
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(0, 5))
+@partial(jax.custom_vjp, nondiff_argnums=(0, 5, 6))
 def _se3_jets_impl(
     degree: int,
     knots: jax.Array,
@@ -184,6 +184,7 @@ def _se3_jets_impl(
     delta_ctrl: jax.Array,
     params: jax.Array,
     max_order: int,
+    left: bool,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     m = int(params.shape[0])
     out_dtype = _promote_real_float_dtype(delta_ctrl, params)
@@ -197,6 +198,7 @@ def _se3_jets_impl(
             _as_c_f64(d_np),
             _as_c_f64(p_np),
             max_order,
+            left=left,
         )
         return (
             np.ascontiguousarray(rot, dtype=np_out_dtype),
@@ -231,14 +233,18 @@ def _se3_jets_fwd(
     delta_ctrl: jax.Array,
     params: jax.Array,
     max_order: int,
+    left: bool,
 ):
-    out = _se3_jets_impl(degree, knots, base_ctrl_qt, delta_ctrl, params, max_order)
+    out = _se3_jets_impl(
+        degree, knots, base_ctrl_qt, delta_ctrl, params, max_order, left
+    )
     return out, (knots, base_ctrl_qt, delta_ctrl, params)
 
 
 def _se3_jets_bwd(
     degree: int,
     max_order: int,
+    left: bool,
     res: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
     cotangents: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
 ):
@@ -274,6 +280,7 @@ def _se3_jets_bwd(
             _as_c_f64(bv_np),
             _as_c_f64(ba_np),
             _as_c_f64(bj_np),
+            left=left,
         )
         return (
             np.ascontiguousarray(bar_delta, dtype=np_delta_dtype),
@@ -304,6 +311,32 @@ def _se3_jets_bwd(
 _se3_jets_impl.defvjp(_se3_jets_fwd, _se3_jets_bwd)
 
 
+def _batched(fn, degree, k, b, d, u, order, side, frame):
+    k, b, d, u = map(jnp.asarray, (k, b, d, u))
+    batch = b.shape[0] if b.ndim == 3 else d.shape[0]
+    axes = (
+        0 if k.ndim == 2 else None,
+        0 if b.ndim == 3 else None,
+        0 if d.ndim == 3 else None,
+        0 if u.ndim >= 2 and u.shape[0] == batch else None,
+    )
+    return jax.vmap(
+        lambda k, b, d, u: fn(degree, k, b, d, u, order, side=side, frame=frame),
+        in_axes=axes,
+    )(k, b, d, u)
+
+
+def _evaluate(degree, k, b, d, u, order, left):
+    def cpu(k, b, d, u):
+        if d.shape[-1] == 3:
+            return _so3_jets_impl(degree, k, b, d, u, order, left)
+        return _se3_jets_impl(degree, k, b, d, u, order, left)
+
+    return _jax_cuda.dispatch(
+        cpu, partial(_jax_cuda.spline, degree, order, left), k, b, d, u
+    )
+
+
 def eval_so3_jets(
     degree: int,
     knots: Any,
@@ -324,14 +357,26 @@ def eval_so3_jets(
         raise TypeError("Missing query array")
     if delta_ctrl is None:
         delta_ctrl = jnp.zeros_like(jnp.asarray(base_ctrl_q)[..., 1:])
-    delta_arr = _as_real_float_array(delta_ctrl)
-    params_arr = _as_real_float_array(params)
     if side not in ("left", "right"):
         raise ValueError("side must be left or right")
+    if jnp.ndim(base_ctrl_q) == 3 or jnp.ndim(delta_ctrl) == 3:
+        return _batched(
+            eval_so3_jets,
+            degree,
+            knots,
+            base_ctrl_q,
+            delta_ctrl,
+            params,
+            max_order,
+            side,
+            frame,
+        )
+    delta_arr = _as_real_float_array(delta_ctrl)
+    params_arr = _as_real_float_array(params)
     base_ctrl_q, local_delta = _groups.local_coordinates(
         jnp, so3_rplus(base_ctrl_q, delta_arr), jax.lax.stop_gradient
     )
-    values = _so3_jets_impl(
+    values = _evaluate(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_q),
@@ -354,6 +399,7 @@ def eval_se3_jets(
     max_order: int = 3,
     *,
     s_query=None,
+    side="right",
     frame: jets.Frame = "body",
 ) -> SE3Jets3:
     if s_query is not None:
@@ -364,42 +410,65 @@ def eval_se3_jets(
         raise TypeError("Missing query array")
     if delta_ctrl is None:
         delta_ctrl = jnp.zeros_like(jnp.asarray(base_ctrl_qt)[..., 1:])
+    if side not in ("left", "right"):
+        raise ValueError("side must be left or right")
+    if jnp.ndim(base_ctrl_qt) == 3 or jnp.ndim(delta_ctrl) == 3:
+        return _batched(
+            eval_se3_jets,
+            degree,
+            knots,
+            base_ctrl_qt,
+            delta_ctrl,
+            params,
+            max_order,
+            side,
+            frame,
+        )
     delta_arr = _as_real_float_array(delta_ctrl)
     params_arr = _as_real_float_array(params)
     base_ctrl_qt, local_delta = _groups.local_coordinates(
         jnp, se3_rplus(base_ctrl_qt, delta_arr), jax.lax.stop_gradient
     )
-    values = _se3_jets_impl(
+    values = _evaluate(
         int(degree),
         jnp.asarray(knots),
         jnp.asarray(base_ctrl_qt),
         local_delta.astype(delta_arr.dtype),
         params_arr.reshape(-1),
         int(max_order),
+        side == "left",
     )
 
     values = tuple(x.reshape(params_arr.shape + x.shape[1:]) for x in values)
     return jets.transform(values, max_order, frame, jnp.cross, jnp.concatenate)
 
 
+def _group(width, *args):
+    arrays = tuple(map(_as_real_float_array, args))
+    if arrays[-1].shape[-1] != width or (
+        len(args) == 2 and arrays[0].shape[-1] != width + 1
+    ):
+        raise ValueError("Invalid pose or tangent dimension")
+    op = _groups.exp if len(args) == 1 else _groups.plus
+    return _jax_cuda.dispatch(
+        lambda *xs: op(jnp, *xs, width), partial(_jax_cuda.group, width), *arrays
+    )
+
+
 def so3_exp(omega):
-    return _groups.exp(jnp, _as_real_float_array(omega), 3)
+    return _group(3, omega)
 
 
 def so3_rplus(base_quat, omega):
-    return _groups.plus(
-        jnp, _as_real_float_array(base_quat), _as_real_float_array(omega), 3
-    )
+    return _group(3, base_quat, omega)
 
 
 def se3_exp(xi):
-    return _groups.exp(jnp, _as_real_float_array(xi), 6)
+    return _group(6, xi)
 
 
 def se3_rplus(base_pose, xi):
-    return _groups.plus(
-        jnp, _as_real_float_array(base_pose), _as_real_float_array(xi), 6
-    )
+    return _group(6, base_pose, xi)
 
 
 def split_se3_rplus(base_pose, xi):
@@ -458,19 +527,18 @@ def split_se3_eval_jets(
     knots, base_ctrl_qt, delta_ctrl, params = map(
         jnp.asarray, (knots, base_ctrl_qt, delta_ctrl, params)
     )
-    if delta_ctrl.ndim == 3:
-        axes = (
-            0 if knots.ndim == 2 else None,
-            0 if base_ctrl_qt.ndim == 3 else None,
-            0,
-            0 if params.ndim >= 2 else None,
+    if delta_ctrl.ndim == 3 or base_ctrl_qt.ndim == 3:
+        return _batched(
+            split_se3_eval_jets,
+            degree,
+            knots,
+            base_ctrl_qt,
+            delta_ctrl,
+            params,
+            max_order,
+            side,
+            frame,
         )
-        return jax.vmap(
-            lambda k, b, d, u: split_se3_eval_jets(
-                degree, k, b, d, u, max_order, frame=frame, side=side
-            ),
-            in_axes=axes,
-        )(knots, base_ctrl_qt, delta_ctrl, params)
     if base_ctrl_qt.shape[-1] != 7 or delta_ctrl.shape[-1] != 6:
         raise ValueError(
             "Expected poses with seven components and six-component tangents"
@@ -496,7 +564,13 @@ def split_se3_eval_jets(
     u = jnp.asarray(params, work).reshape(-1)
     if side == "left":
         k, ctrl, u = -jnp.flip(k, (-1,)), jnp.flip(ctrl, (-2,)), -u
-    translation = jets.translation_jets(jnp, degree, k, ctrl, u, max_order)
+    translation = _jax_cuda.dispatch(
+        lambda k, x, u: jets.translation_jets(jnp, degree, k, x, u, max_order),
+        lambda k, x, u: _jax_cuda.spline(degree, max_order, False, k, None, x, u),
+        k,
+        ctrl,
+        u,
+    )
     translation = tuple(x.astype(dtype).reshape(lead + (3,)) for x in translation)
     if side == "left":
         t, v, a, j = translation
@@ -552,6 +626,7 @@ def chronopath_se3_jets(
     params=None,
     *,
     s_query=None,
+    side="right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
@@ -564,7 +639,7 @@ def chronopath_se3_jets(
         raise TypeError("Missing query array")
     return _chronopath(
         eval_se3_jets,
-        None,
+        side,
         degree,
         knots,
         base_ctrl_qt,

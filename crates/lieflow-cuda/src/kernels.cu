@@ -165,6 +165,7 @@ TT D X<T> jrT(X<T> x, X<T> g, bool inverse = false) {
 TT D void retract_ctrl(Config c, Buffers<T> b, int i) {
   if (i >= c.batch * c.n)
     return;
+  if (c.kbatch & 4) b.status += i / c.n;
   auto a = b.base + (c.basebatch ? i : i % c.n) * (c.d + 1);
   Pose<T> g = {a[0], read3(a + 1), c.d == 6 ? read3(a + 4) : V<T>{}};
   auto y = g.unit() * exponential(twist(b.delta + i * c.d, c.d));
@@ -182,6 +183,7 @@ TT D void rel_twists(Config c, Buffers<T> b, int i) {
 TT D void pullback_delta_ctrl(Config c, Buffers<T> b, int i) {
   if (i >= c.batch * c.n)
     return;
+  if (c.kbatch & 4) b.status += i / c.n;
   int j = i * c.d;
   bool active = false;
   for (int l = 0; l < c.d; l++)
@@ -279,6 +281,7 @@ template <class T, bool back> D void samples(Config c, Buffers<T> b, int i) {
   if (i >= c.batch * c.m)
     return;
   int lane = i / c.m;
+  if (c.kbatch & 4) b.status += lane;
   auto k = b.k + ((c.kbatch & 1) ? lane * (c.n + c.p + 1) : 0);
   T u = b.u[i];
   int width = c.d ? 34 : 12;
@@ -413,6 +416,7 @@ BOTH(backward_sample_vjp)
 BOTH(pullback_delta_ctrl)
 TT D void group_pose(Config c, Buffers<T> b, int i) {
   if (i >= c.n) return;
+  if (c.kbatch & 4) b.status += i;
   int j = i * (c.d + 1);
   auto x = twist(b.delta + i * c.d, c.d);
   auto step = exponential(x);
@@ -421,7 +425,7 @@ TT D void group_pose(Config c, Buffers<T> b, int i) {
   if (c.basebatch) {
     auto a = b.base + j;
     base = {a[0], read3(a + 1), c.d == 6 ? read3(a + 4) : V<T>{}};
-    len = hypot(base.r, norm(base.q));
+    len = hypot(hypot(base.r, base.q.x), hypot(base.q.y, base.q.z));
     base.r /= len;
     base.q = base.q * (1 / len);
   }

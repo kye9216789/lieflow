@@ -24,8 +24,6 @@ pub unsafe fn launch(
             error: *mut c_char,
         ) -> i32;
     }
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().map_err(|_| CudaError::Unavailable)?;
     let source = concat!(include_str!("kernels.cu"), "\0");
     let mut error = [0; 4096];
     let mut path = [0u8; 4096];

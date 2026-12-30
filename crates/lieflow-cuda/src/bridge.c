@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,13 +78,17 @@ static int compile(Cache *entry, const char *src, const char *path,
     goto fail;
   CHECK(nvrtcGetCUBIN(prog, data));
   CHECK(cuModuleLoadData(&entry->module, data));
-  const char *functions[] = {"retract_ctrl", "rel_twists", "forward_jets",
-                             "backward_sample_vjp", "pullback_delta_ctrl", "group_pose"};
+  const char *functions[] = {"retract_ctrl",        "rel_twists",
+                             "forward_jets",        "backward_sample_vjp",
+                             "pullback_delta_ctrl", "group_pose"};
+  int (*load)(void *) = dlsym(driver, "cuFuncLoad");
   for (int i = 0; i < 12; i++) {
     char name[96];
     snprintf(name, sizeof name, "%s_kernel_%s", functions[i % 6],
              i < 6 ? "f32" : "f64");
     CHECK(cuModuleGetFunction(&entry->fn[i], entry->module, name));
+    if (load)
+      CHECK(load(entry->fn[i]));
   }
   free(data);
   nvrtcDestroyProgram(&prog);
@@ -98,9 +103,10 @@ fail:
   return 1;
 }
 
-int lf_launch(int device, uintptr_t stream, const int *c,
-              const uintptr_t *buffers, const char *src, const char *path,
-              char *error) {
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static int launch(int device, uintptr_t stream, const int *c,
+                  const uintptr_t *buffers, const char *src, const char *path,
+                  char *error) {
   if (!driver)
     driver = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
   if (!driver)
@@ -118,6 +124,8 @@ int lf_launch(int device, uintptr_t stream, const int *c,
   int active, major, minor;
   CHECK(cuCtxGetCurrent(&context));
   CHECK(cuCtxGetDevice(&active));
+  if (device == -1)
+    device = active;
   if (active != device) {
     snprintf(error, 4096, "device mismatch");
     return 1;
@@ -135,6 +143,10 @@ int lf_launch(int device, uintptr_t stream, const int *c,
     return 1;
   }
   if (!entry->module) {
+    if (!src) {
+      snprintf(error, 4096, "CUDA module not initialized");
+      return 1;
+    }
     CHECK(cuDeviceGetAttribute(&major, 75, device));
     CHECK(cuDeviceGetAttribute(&minor, 76, device));
     entry->device = device;
@@ -144,22 +156,33 @@ int lf_launch(int device, uintptr_t stream, const int *c,
       return 1;
   }
   int batch = c[0], n = c[1], m = c[2];
+  if (!src) {
+    API(driver, cuMemsetD8Async, uintptr_t, unsigned char, size_t, void *)
+    CHECK(cuMemsetD8Async(buffers[10], 0, 4ull * (c[3] ? batch : n),
+                          (void *)stream));
+    if (c[3] && c[9] && batch)
+      CHECK(cuMemsetD8Async(buffers[c[5] ? 7 : 8], 0,
+                            (size_t)batch * n * (c[5] ? c[5] : 3) *
+                                (c[8] ? 8 : 4),
+                            (void *)stream));
+  }
   if (!batch)
     return 0;
   if (c[3] == 0) {
     void *args[] = {(void *)c, (void *)buffers};
-    CHECK(cuLaunchKernel(entry->fn[c[8] ? 11 : 5], (n + 127) / 128,
-                         1, 1, 128, 1, 1, 0, (void *)stream, args, NULL));
+    CHECK(cuLaunchKernel(entry->fn[c[8] ? 11 : 5], (n + 127) / 128, 1, 1, 128,
+                         1, 1, 0, (void *)stream, args, NULL));
     return 0;
   }
   if (batch < 0 || n <= c[3] || c[3] < 1 || c[3] > 8 || m < 0 || c[4] < 0 ||
-      c[4] > 3 || (c[5] != 0 && c[5] != 3 && c[5] != 6) || batch > INT32_MAX / 64 / n ||
-      (m && batch > INT32_MAX / 64 / m)) {
+      c[4] > 3 || (c[5] != 0 && c[5] != 3 && c[5] != 6) ||
+      batch > INT32_MAX / 64 / n || (m && batch > INT32_MAX / 64 / m)) {
     snprintf(error, 4096, "invalid CUDA dimensions");
     return 1;
   }
   for (int i = 0; i < 11; i++) {
-    if (!c[5] && (i == 1 || i == 4 || i == 5 || i == 7)) continue;
+    if (!c[5] && (i == 1 || i == 4 || i == 5 || i == 7))
+      continue;
     if (!c[9] && i >= 7 && i <= 9)
       continue;
     if (!m && (i == 3 || i == 6 || i == 9))
@@ -172,7 +195,8 @@ int lf_launch(int device, uintptr_t stream, const int *c,
   void *args[] = {(void *)c, (void *)buffers};
   int sizes[] = {batch * n, batch * (n - 1), batch * m, batch * m, batch * n};
   for (int i = 0; i < 5; i++) {
-    if (!c[5] && i != 2 + c[9]) continue;
+    if (!c[5] && i != 2 + c[9])
+      continue;
     if (!sizes[i] || (c[9] ? i == 2 : i >= 3))
       continue;
     CHECK(cuLaunchKernel(entry->fn[i + (c[8] ? 6 : 0)], (sizes[i] + 127) / 128,
@@ -181,4 +205,13 @@ int lf_launch(int device, uintptr_t stream, const int *c,
   return 0;
 fail:
   return 1;
+}
+
+int lf_launch(int device, uintptr_t stream, const int *c,
+              const uintptr_t *buffers, const char *src, const char *path,
+              char *error) {
+  pthread_mutex_lock(&lock);
+  int rc = launch(device, stream, c, buffers, src, path, error);
+  pthread_mutex_unlock(&lock);
+  return rc;
 }

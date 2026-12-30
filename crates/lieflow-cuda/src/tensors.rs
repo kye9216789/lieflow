@@ -228,3 +228,29 @@ fn checked_launch(
     cfg[9] = i32::from(back);
     unsafe { super::launch(device, stream, cfg, pointers, nvrtc) }.map_err(driver_error)
 }
+
+#[cfg(target_os = "linux")]
+#[pyfunction]
+pub fn _cuda_xla_ffi_targets(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyDict>> {
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        fn lf_target(index: usize, source: *const c_char) -> *mut c_void;
+    }
+    let targets = pyo3::types::PyDict::new(py);
+    for (i, op) in ["jets", "left_jets", "r3_jets", "group"].iter().enumerate() {
+        for (j, phase) in ["fwd", "vjp"].iter().enumerate() {
+            let capsule = unsafe {
+                let ptr = lf_target(
+                    2 * i + j,
+                    concat!(include_str!("kernels.cu"), "\0").as_ptr().cast(),
+                );
+                Bound::from_owned_ptr_or_err(
+                    py,
+                    pyo3::ffi::PyCapsule_New(ptr, c"xla._CUSTOM_CALL_TARGET".as_ptr(), None),
+                )?
+            };
+            targets.set_item(format!("lieflow_cuda_{op}_{phase}"), capsule)?;
+        }
+    }
+    Ok(targets)
+}

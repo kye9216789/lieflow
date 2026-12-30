@@ -604,7 +604,9 @@ fn eval_so3_jets_from_tangent<'py>(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
+#[pyo3(signature=(degree,knots,base_ctrl_qt,delta_ctrl,params,max_order,*,left=false))]
 fn eval_se3_jets_from_tangent<'py>(
     py: Python<'py>,
     degree: usize,
@@ -613,6 +615,7 @@ fn eval_se3_jets_from_tangent<'py>(
     delta_ctrl: PyReadonlyArray2<'py, f64>,
     params: PyReadonlyArray1<'py, f64>,
     max_order: usize,
+    left: bool,
 ) -> PyResult<SE3TangentJetsOut<'py>> {
     let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
     let (n_base, base_slice) = as_c_slice_2d(&base_ctrl_qt, 7, "base_ctrl_qt")?;
@@ -640,7 +643,14 @@ fn eval_se3_jets_from_tangent<'py>(
                     jerk: [0.0; 6],
                 },
             )?;
-            spline.eval_jets_batch_into(&params_owned, max_order, &mut jets)?;
+            if left {
+                let mut ws = spline.workspace()?;
+                for (x, &u) in jets.iter_mut().zip(&params_owned) {
+                    *x = spline.eval_jet_with_workspace(u, max_order, Side::Left, &mut ws)?;
+                }
+            } else {
+                spline.eval_jets_batch_into(&params_owned, max_order, &mut jets)?;
+            }
             let mut rot = try_alloc_vec(checked_mul_len(m, 9)?, 0.0)?;
             let mut trans = try_with_capacity(checked_mul_len(m, 3)?)?;
             let mut vel = try_with_capacity(checked_mul_len(m, 6)?)?;
@@ -872,7 +882,7 @@ fn vjp_so3_jets_from_tangent<'py>(
 
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (degree, knots, base_ctrl_qt, delta_ctrl, params, max_order, bar_rot=None, bar_trans=None, bar_vel=None, bar_acc=None, bar_jerk=None))]
+#[pyo3(signature = (degree, knots, base_ctrl_qt, delta_ctrl, params, max_order, bar_rot=None, bar_trans=None, bar_vel=None, bar_acc=None, bar_jerk=None, *, left=false))]
 fn vjp_se3_jets_from_tangent<'py>(
     py: Python<'py>,
     degree: usize,
@@ -886,6 +896,7 @@ fn vjp_se3_jets_from_tangent<'py>(
     bar_vel: Option<PyReadonlyArray2<'py, f64>>,
     bar_acc: Option<PyReadonlyArray2<'py, f64>>,
     bar_jerk: Option<PyReadonlyArray2<'py, f64>>,
+    left: bool,
 ) -> PyResult<VjpOut<'py>> {
     let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
     let (n_ctrl, base_slice) = as_c_slice_2d(&base_ctrl_qt, 7, "base_ctrl_qt")?;
@@ -977,7 +988,16 @@ fn vjp_se3_jets_from_tangent<'py>(
             let need_poses = bar_rot_owned.is_some() || bar_trans_owned.is_some();
             let mut eval_poses = if need_poses {
                 let mut p = try_alloc_vec(m, SE3::identity())?;
-                spline.eval_batch_into(&params_owned, &mut p)?;
+                if left {
+                    let mut ws = spline.workspace()?;
+                    for (x, &u) in p.iter_mut().zip(&params_owned) {
+                        *x = spline
+                            .eval_jet_with_workspace(u, 0, Side::Left, &mut ws)?
+                            .pose;
+                    }
+                } else {
+                    spline.eval_batch_into(&params_owned, &mut p)?;
+                }
                 p
             } else {
                 Vec::new()
@@ -1055,14 +1075,34 @@ fn vjp_se3_jets_from_tangent<'py>(
 
             let mut bar_eta_ctrl = try_alloc_vec(n_ctrl, [0.0; 6])?;
             let mut bar_params = try_alloc_vec(m, 0.0)?;
-            spline.vjp_jets_batch_into(
-                &params_owned,
-                max_order,
-                &cotangents,
-                &mut bar_eta_ctrl,
-                &mut bar_params,
-            )?;
-
+            if left {
+                let mut ws = spline.diff_workspace()?;
+                let mut active = try_alloc_vec(degree + 1, [0.; 6])?;
+                for (i, &u) in params_owned.iter().enumerate() {
+                    let (_, first, g) = spline.vjp_jet_active_with_workspace_into(
+                        u,
+                        max_order,
+                        Side::Left,
+                        &cotangents[i],
+                        &mut active,
+                        &mut ws,
+                    )?;
+                    bar_params[i] = g;
+                    for (dst, x) in bar_eta_ctrl[first..].iter_mut().zip(&active) {
+                        for j in 0..6 {
+                            dst[j] += x[j];
+                        }
+                    }
+                }
+            } else {
+                spline.vjp_jets_batch_into(
+                    &params_owned,
+                    max_order,
+                    &cotangents,
+                    &mut bar_eta_ctrl,
+                    &mut bar_params,
+                )?;
+            }
             let mut bar_delta_flat = try_with_capacity(checked_mul_len(n_ctrl, 6)?)?;
             for (d_chunk, bar_eta) in delta_owned.chunks_exact(6).zip(bar_eta_ctrl.iter()) {
                 let jr = SE3::right_jacobian(&[
@@ -1436,6 +1476,11 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         };
         m.add_function(wrap_pyfunction!(
             lieflow_cuda::tensors::_cuda_r3_tensors,
+            m
+        )?)?;
+        #[cfg(target_os = "linux")]
+        m.add_function(wrap_pyfunction!(
+            lieflow_cuda::tensors::_cuda_xla_ffi_targets,
             m
         )?)?;
         m.add_function(wrap_pyfunction!(_cuda_prewarm, m)?)?;
