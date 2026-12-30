@@ -12,7 +12,7 @@ use convert::{
 };
 use lieflow_core::{
     BasisError as CoreBasisError, LieError as CoreLieError, SE3Jet, SE3JetCotangent, SE3Spline,
-    SO3Jet, SO3JetCotangent, SO3Spline, Side, SE3, SO3,
+    SO3Jet, SO3JetCotangent, SO3Spline, Side, TwistFrame, SE3, SO3,
 };
 use numpy::{
     PyArray1, PyArray2, PyArray3, PyArrayDyn, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
@@ -152,6 +152,30 @@ fn so3_log<'py>(
         })
         .map_err(lie_err_to_py)?;
     shape.push(3);
+    vec_to_pyarray_dyn(py, out, &shape)
+}
+
+#[pyfunction]
+fn so3_from_matrix<'py>(
+    py: Python<'py>,
+    matrix: PyReadonlyArrayDyn<'py, f64>,
+) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+    let (mut shape, slice) = as_c_slice_dyn_last(&matrix, 3, "matrix")?;
+    if shape.pop() != Some(3) {
+        return Err(domain_err("expected trailing shape (3, 3)"));
+    }
+    let owned = snapshot_slice(slice).map_err(lie_err_to_py)?;
+    let out = py
+        .detach(move || -> Result<_, CoreLieError> {
+            let mut q = try_with_capacity(owned.len() / 9 * 4)?;
+            for m in owned.chunks_exact(9) {
+                let r = std::array::from_fn(|i| std::array::from_fn(|j| m[3 * i + j]));
+                q.extend_from_slice(&SO3::from_matrix(&r)?.quaternion());
+            }
+            Ok(q)
+        })
+        .map_err(lie_err_to_py)?;
+    shape.push(4);
     vec_to_pyarray_dyn(py, out, &shape)
 }
 
@@ -387,7 +411,17 @@ fn uniform_open_knots<'py>(
     Ok(vec_to_pyarray1(py, knots))
 }
 
+fn parse_frame(frame: &str) -> PyResult<TwistFrame> {
+    match frame {
+        "body" => Ok(TwistFrame::Body),
+        "spatial" => Ok(TwistFrame::Spatial),
+        "world" => Ok(TwistFrame::World),
+        _ => Err(domain_err("frame must be body, spatial or world")),
+    }
+}
+
 #[pyfunction]
+#[pyo3(signature=(degree,knots,ctrl_q,params,max_order,*,frame="body"))]
 fn eval_so3_jets<'py>(
     py: Python<'py>,
     degree: usize,
@@ -395,7 +429,9 @@ fn eval_so3_jets<'py>(
     ctrl_q: PyReadonlyArray2<'py, f64>,
     params: PyReadonlyArray1<'py, f64>,
     max_order: usize,
+    frame: &str,
 ) -> PyResult<SO3JetsOut<'py>> {
+    let frame = parse_frame(frame)?;
     let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
     let (_n_ctrl, ctrl_slice) = as_c_slice_2d(&ctrl_q, 4, "ctrl_q")?;
     let ctrl_owned = snapshot_slice(ctrl_slice).map_err(lie_err_to_py)?;
@@ -422,6 +458,7 @@ fn eval_so3_jets<'py>(
             let mut acc = try_with_capacity(checked_mul_len(m, 3)?)?;
             let mut jerk = try_with_capacity(checked_mul_len(m, 3)?)?;
             for (i, jet) in jets.iter().enumerate() {
+                let jet = jet.in_frame(frame, max_order)?;
                 q.extend_from_slice(&jet.pose.quaternion());
                 write_mat3_flat(&jet.pose.to_matrix(), &mut rot[i * 9..(i + 1) * 9]);
                 vel.extend_from_slice(&jet.vel);
@@ -447,8 +484,9 @@ fn eval_so3_jets<'py>(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature=(degree,knots,ctrl_qt,params,max_order,*,split=false))]
+#[pyo3(signature=(degree,knots,ctrl_qt,params,max_order,*,split=false,frame="body"))]
 fn eval_se3_jets<'py>(
     py: Python<'py>,
     degree: usize,
@@ -457,7 +495,9 @@ fn eval_se3_jets<'py>(
     params: PyReadonlyArray1<'py, f64>,
     max_order: usize,
     split: bool,
+    frame: &str,
 ) -> PyResult<SE3JetsOut<'py>> {
+    let frame = parse_frame(frame)?;
     let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
     let (_n_ctrl, ctrl_slice) = as_c_slice_2d(&ctrl_qt, 7, "ctrl_qt")?;
     let ctrl_owned = snapshot_slice(ctrl_slice).map_err(lie_err_to_py)?;
@@ -479,12 +519,17 @@ fn eval_se3_jets<'py>(
             )?;
             if split {
                 let spline = lieflow_core::SplitSE3Spline::new(degree, knots_owned, poses)?;
-                spline.eval_jets_batch_with_workspace_into(
-                    &params_owned,
-                    max_order,
-                    &mut jets,
-                    &mut spline.workspace()?,
-                )?;
+                validate_max_order(max_order)?;
+                let mut ws = spline.workspace()?;
+                for (&u, jet) in params_owned.iter().zip(&mut jets) {
+                    *jet = spline.eval_jet_with_workspace_in_frame(
+                        u,
+                        max_order,
+                        Side::Right,
+                        frame,
+                        &mut ws,
+                    )?;
+                }
             } else {
                 SE3Spline::new(degree, knots_owned, poses)?.eval_jets_batch_into(
                     &params_owned,
@@ -499,6 +544,11 @@ fn eval_se3_jets<'py>(
             let mut acc = try_with_capacity(checked_mul_len(m, 6)?)?;
             let mut jerk = try_with_capacity(checked_mul_len(m, 6)?)?;
             for (i, jet) in jets.iter().enumerate() {
+                let jet = if split {
+                    *jet
+                } else {
+                    jet.in_frame(frame, max_order)?
+                };
                 let r = jet.pose.rotation();
                 let t = jet.pose.translation();
                 qt.extend_from_slice(&r.quaternion());
@@ -1251,7 +1301,7 @@ fn jvp_so3_jets_from_tangent<'py>(
 
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (degree, knots, base_ctrl_qt, delta_ctrl, params, max_order, d_delta_ctrl=None, d_params=None))]
+#[pyo3(signature = (degree, knots, base_ctrl_qt, delta_ctrl, params, max_order, d_delta_ctrl=None, d_params=None, *, left=false))]
 fn jvp_se3_jets_from_tangent<'py>(
     py: Python<'py>,
     degree: usize,
@@ -1262,6 +1312,7 @@ fn jvp_se3_jets_from_tangent<'py>(
     max_order: usize,
     d_delta_ctrl: Option<PyReadonlyArray2<'py, f64>>,
     d_params: Option<PyReadonlyArray1<'py, f64>>,
+    left: bool,
 ) -> PyResult<SE3TangentJetsOut<'py>> {
     let knots_owned = snapshot_slice(as_c_slice_1d(&knots, "knots")?).map_err(lie_err_to_py)?;
     let (n_ctrl, base_slice) = as_c_slice_2d(&base_ctrl_qt, 7, "base_ctrl_qt")?;
@@ -1351,7 +1402,7 @@ fn jvp_se3_jets_from_tangent<'py>(
                 let (jet, tan) = spline.jvp_jet_with_workspace(
                     u,
                     max_order,
-                    Side::Right,
+                    if left { Side::Left } else { Side::Right },
                     &d_eta,
                     d_u,
                     &mut ws,
@@ -1494,6 +1545,7 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exceptions(py, m)?;
     m.add_function(wrap_pyfunction!(so3_exp, m)?)?;
     m.add_function(wrap_pyfunction!(so3_log, m)?)?;
+    m.add_function(wrap_pyfunction!(so3_from_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(so3_to_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(so3_rplus, m)?)?;
     m.add_function(wrap_pyfunction!(se3_exp, m)?)?;

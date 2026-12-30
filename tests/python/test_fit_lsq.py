@@ -216,7 +216,7 @@ def test_fit_non_contiguous_rejection_and_error_mapping():
             degree, sp_so3.knots, params, targets_so3, initial_ctrl=ctrl_so3, pin_start=4, pin_end=3
         )
     with pytest.raises(DomainError):
-        lieflow.fit_so3_lsq(degree, sp_so3.knots, params, targets_so3, pin_start=1)
+        lieflow.fit_so3_lsq(degree, sp_so3.knots, params, targets_so3, pin_start=2)
     with pytest.raises(DomainError):
         bad_w = np.ones_like(params)
         bad_w[0] = -1.0

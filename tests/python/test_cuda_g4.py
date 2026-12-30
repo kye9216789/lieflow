@@ -204,3 +204,23 @@ def test_direct_spline_vjp_forward_ad(name):
     else:
         args = (k, b.unsqueeze(0), x, u, 3, 2, x.new_ones((2, 2, 34)))
     assert_vjp_rejects_forward_ad(getattr(torch.ops.lieflow, name).default, args)
+
+
+@pytest.mark.parametrize(
+    "fn", [lf.se3_eval_jets, lf.chronopath_se3_jets, lf.chronopath_split_se3_jets]
+)
+def test_left_se3(fn):
+    b, x, u = inputs()
+    k = b.new_tensor([0.0] * 4 + [0.5] + [1.0] * 4)
+
+    def evaluate(delta, query):
+        return fn(3, k, b, delta, query, side="left")[3]
+
+    d = x[0].detach().requires_grad_()
+    assert torch.autograd.gradcheck(evaluate, (d, u), fast_mode=True)
+    expected = fn(3, k.cpu(), b.cpu(), d.cpu(), u.cpu(), side="left")[3]
+    torch.testing.assert_close(
+        torch.compile(evaluate, fullgraph=True)(d, u).cpu(), expected
+    )
+    with pytest.raises(ValueError):
+        lf.split_se3_rminus(b, b.cpu())

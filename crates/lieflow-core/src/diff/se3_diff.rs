@@ -1101,9 +1101,9 @@ impl SE3Spline {
                     reason: "CSR total nnz overflows usize",
                 }))?;
 
-        let mut data = Vec::with_capacity(total_nnz);
-        let mut indices = Vec::with_capacity(total_nnz);
-        let mut indptr = Vec::with_capacity(nrows + 1);
+        let mut data = super::reserved(total_nnz)?;
+        let mut indices = super::reserved(total_nnz)?;
+        let mut indptr = super::reserved(nrows.checked_add(1).ok_or(LieError::NumericalOverflow)?)?;
         indptr.push(0);
 
         let mut ws = self.diff_workspace()?;

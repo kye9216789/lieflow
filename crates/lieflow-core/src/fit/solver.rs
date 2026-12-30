@@ -311,7 +311,7 @@ pub(super) fn validate_fit_inputs(
             }
         }
         None => {
-            if options.pin_start > 0 || options.pin_end > 0 {
+            if options.pin_start > 1 || options.pin_end > 1 {
                 return Err(LieError::InvalidDomain);
             }
         }
@@ -320,7 +320,7 @@ pub(super) fn validate_fit_inputs(
     Ok(num_ctrl)
 }
 
-fn default_init_ctrl<G: FitGroup<D>, const D: usize>(
+pub(super) fn default_init_ctrl<G: FitGroup<D>, const D: usize>(
     degree: usize,
     knots: &[f64],
     params: &[f64],
@@ -670,6 +670,14 @@ pub(super) fn fit_lsq_impl<G: FitGroup<D>, const D: usize>(
         None => default_init_ctrl::<G, D>(degree, &knots, params, target_poses)?,
     };
 
+    if initial_ctrl.is_none() {
+        if options.pin_start == 1 {
+            ctrl[0] = target_poses[0];
+        }
+        if options.pin_end == 1 {
+            ctrl[num_ctrl - 1] = target_poses[target_poses.len() - 1];
+        }
+    }
     let knots_ref = knots.clone();
     let mut spline = G::new_spline(degree, knots, ctrl.clone())?;
     let mut trial_spline = spline.clone();

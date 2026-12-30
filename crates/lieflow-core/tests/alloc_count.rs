@@ -819,6 +819,21 @@ fn split_workspace_no_allocations() {
     let s = lieflow_core::SplitSE3Spline::uniform_clamped(3, controls).unwrap();
     let mut ws = s.workspace().unwrap();
     let mut out = [s.eval_jet(0.2, 3).unwrap(); 257];
+    assert_eq!(
+        count_allocations(|| {
+            for frame in [
+                lieflow_core::TwistFrame::Body,
+                lieflow_core::TwistFrame::Spatial,
+                lieflow_core::TwistFrame::World,
+            ] {
+                black_box(
+                    s.eval_jet_with_workspace_in_frame(0.31, 3, Side::Right, frame, &mut ws)
+                        .unwrap(),
+                );
+            }
+        }),
+        0
+    );
     let u = [0.31; 257];
     assert_eq!(
         count_allocations(|| s

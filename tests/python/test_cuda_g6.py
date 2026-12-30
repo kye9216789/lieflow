@@ -77,6 +77,9 @@ def test_flow(split):
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=stream):
             out = step()
+        with torch.no_grad():
+            args[0].add_(0.03125)
+        reference = step()
         graph.replay()
     torch.cuda.current_stream().wait_stream(stream)
     for a, r in zip(out, reference):

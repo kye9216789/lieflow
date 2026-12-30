@@ -7,13 +7,16 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-create_exception!(_core, LieError, PyValueError);
-create_exception!(_core, DomainError, LieError);
-create_exception!(_core, SingularityError, LieError);
-create_exception!(_core, NumericalOverflowError, LieError);
-create_exception!(_core, BasisError, LieError);
+create_exception!(lieflow._core, LieError, PyValueError);
+create_exception!(lieflow._core, DomainError, LieError);
+create_exception!(lieflow._core, SingularityError, LieError);
+create_exception!(lieflow._core, NumericalOverflowError, LieError);
+create_exception!(lieflow._core, ConvergenceError, LieError);
+create_exception!(lieflow._core, BasisError, LieError);
 
 pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("LieFlowError", py.get_type::<LieError>())?;
+    m.add("ConvergenceError", py.get_type::<ConvergenceError>())?;
     m.add("LieError", py.get_type::<LieError>())?;
     m.add("DomainError", py.get_type::<DomainError>())?;
     m.add("SingularityError", py.get_type::<SingularityError>())?;

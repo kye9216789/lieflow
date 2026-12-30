@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import wraps
 from typing import Generic, NamedTuple, TypeVar
 
-from lieflow import _jets as jets
+from lieflow import _core, _jets as jets
 from lieflow._jets import (
     ChronoPathSE3Jets,
     ChronoPathSE3JetsFull,
@@ -22,6 +23,8 @@ from lieflow._core import (
     BasisError,
     DomainError,
     LieError,
+    LieFlowError,
+    ConvergenceError,
     NumericalOverflowError,
     SingularityError,
     eval_se3_jets,
@@ -43,6 +46,7 @@ from lieflow._core import (
     so3_log,
     so3_rplus,
     so3_to_matrix,
+    so3_from_matrix,
     uniform_clamped_knots,
     uniform_open_knots,
     vjp_se3_jets_from_tangent,
@@ -64,10 +68,7 @@ class FitResult(Generic[SplineT]):
 
 
 def _as_f64_c_array(values: ArrayLike) -> NDArray[np.float64]:
-    arr = np.asarray(values, dtype=np.float64)
-    if not arr.flags.c_contiguous:
-        arr = np.ascontiguousarray(arr, dtype=np.float64)
-    return arr
+    return np.asarray(values, dtype=np.float64, order="C")
 
 
 def _copy_readonly_f64(values: ArrayLike) -> NDArray[np.float64]:
@@ -76,14 +77,41 @@ def _copy_readonly_f64(values: ArrayLike) -> NDArray[np.float64]:
     return arr
 
 
-def _numpy_frame(values, order, frame):
-    with np.errstate(over="ignore", invalid="ignore"):
-        result = jets.transform(values, order, frame, np.cross, np.concatenate)
-    if frame != "body" and not all(
-        np.isfinite(x).all() for x in (result.vel, result.acc, result.jerk)
-    ):
-        raise NumericalOverflowError("Non-finite frame derivatives")
-    return result
+def _contiguous_inputs(fn):
+    def normalize(value):
+        if isinstance(value, np.ndarray) and value.dtype.kind == "f":
+            return _as_f64_c_array(value)
+        return value
+
+    @wraps(fn)
+    def call(*args, **kwargs):
+        return fn(
+            *(normalize(x) for x in args),
+            **{k: normalize(v) for k, v in kwargs.items()},
+        )
+
+    return call
+
+
+eval_se3_jets = _contiguous_inputs(eval_se3_jets)
+eval_se3_jets_from_tangent = _contiguous_inputs(eval_se3_jets_from_tangent)
+eval_so3_jets = _contiguous_inputs(eval_so3_jets)
+eval_so3_jets_from_tangent = _contiguous_inputs(eval_so3_jets_from_tangent)
+jvp_se3_jets_from_tangent = _contiguous_inputs(jvp_se3_jets_from_tangent)
+jvp_so3_jets_from_tangent = _contiguous_inputs(jvp_so3_jets_from_tangent)
+se3_exp = _contiguous_inputs(se3_exp)
+se3_jet_jacobian_csr = _contiguous_inputs(se3_jet_jacobian_csr)
+se3_log = _contiguous_inputs(se3_log)
+se3_rplus = _contiguous_inputs(se3_rplus)
+se3_to_matrix = _contiguous_inputs(se3_to_matrix)
+so3_exp = _contiguous_inputs(so3_exp)
+so3_jet_jacobian_csr = _contiguous_inputs(so3_jet_jacobian_csr)
+so3_log = _contiguous_inputs(so3_log)
+so3_rplus = _contiguous_inputs(so3_rplus)
+so3_to_matrix = _contiguous_inputs(so3_to_matrix)
+so3_from_matrix = _contiguous_inputs(so3_from_matrix)
+vjp_se3_jets_from_tangent = _contiguous_inputs(vjp_se3_jets_from_tangent)
+vjp_so3_jets_from_tangent = _contiguous_inputs(vjp_so3_jets_from_tangent)
 
 
 class BatchFitResult(NamedTuple):
@@ -240,10 +268,22 @@ class SO3Spline(_BatchFit):
         self, params: ArrayLike, max_order: int = 3, *, frame: jets.Frame = "body"
     ) -> SO3PoseJets:
         u = _as_f64_c_array(params)
-        q, *values = eval_so3_jets(
-            self._degree, self._knots, self._control_poses, u, int(max_order)
+        values = _core.eval_so3_jets(
+            self._degree,
+            self._knots,
+            self._control_poses,
+            u,
+            int(max_order),
+            frame=frame,
         )
-        return SO3PoseJets(q, *_numpy_frame(values, max_order, frame))
+        return SO3PoseJets(*values)
+
+    def eval_jet(
+        self, param: float, max_order: int = 3, *, frame: jets.Frame = "body"
+    ) -> SO3PoseJets:
+        return SO3PoseJets(
+            *(x[0] for x in self.eval_jets([param], max_order, frame=frame))
+        )
 
     def jet_jacobian_csr(
         self,
@@ -381,15 +421,23 @@ class SE3Spline(_BatchFit):
         self, params: ArrayLike, max_order: int = 3, *, frame: jets.Frame = "body"
     ) -> SE3PoseJets:
         u = _as_f64_c_array(params)
-        q, *values = eval_se3_jets(
+        values = _core.eval_se3_jets(
             self._degree,
             self._knots,
             self._control_poses,
             u,
             int(max_order),
             split=self._split,
+            frame=frame,
         )
-        return SE3PoseJets(q, *_numpy_frame(values, max_order, frame))
+        return SE3PoseJets(*values)
+
+    def eval_jet(
+        self, param: float, max_order: int = 3, *, frame: jets.Frame = "body"
+    ) -> SE3PoseJets:
+        return SE3PoseJets(
+            *(x[0] for x in self.eval_jets([param], max_order, frame=frame))
+        )
 
     def jet_jacobian_csr(
         self,
@@ -532,13 +580,6 @@ class SplitSE3Spline(SE3Spline):
             degree, control_poses = control_poses, degree
         super().__init__(degree, knots, control_poses)
 
-    def eval_jet(
-        self, param: float, max_order: int = 3, *, frame: jets.Frame = "body"
-    ) -> SE3PoseJets:
-        return SE3PoseJets(
-            *(x[0] for x in self.eval_jets([param], max_order, frame=frame))
-        )
-
 
 def fit_se3_lsq(
     degree: int,
@@ -663,6 +704,8 @@ __all__ = [
     "FitResult",
     "BatchFitResult",
     "LieError",
+    "LieFlowError",
+    "ConvergenceError",
     "NumericalOverflowError",
     "SE3Spline",
     "SO3Spline",
@@ -688,6 +731,8 @@ __all__ = [
     "split_se3_rminus",
     "so3_rplus",
     "so3_to_matrix",
+    "so3_from_matrix",
+    "split_se3_rplus",
     "uniform_clamped_knots",
     "uniform_open_knots",
     "vjp_se3_jets_from_tangent",
@@ -698,13 +743,17 @@ __all__ = [
 def _rminus(target, base, width, split=False):
     from . import _groups
 
-    target, base = (np.asarray(x, dtype=np.float64) for x in (target, base))
+    target, base = _as_f64_c_array(target), _as_f64_c_array(base)
     if target.shape[-1:] != (width,) or base.shape[-1:] != (width,):
         raise ValueError("Invalid pose dimension")
     for pose in (target, base):
         if not np.isfinite(pose).all() or not pose[..., :4].any(axis=-1).all():
             raise LieError("Expected finite poses with nonzero quaternions")
-    return _groups.log(np, target, base, split)
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = _groups.log(np, target, base, split)
+    if not np.isfinite(result).all():
+        raise NumericalOverflowError("Non-finite right difference")
+    return result
 
 
 def so3_rminus(target: ArrayLike, base: ArrayLike) -> NDArray[np.float64]:
@@ -717,3 +766,15 @@ def se3_rminus(target: ArrayLike, base: ArrayLike) -> NDArray[np.float64]:
 
 def split_se3_rminus(target: ArrayLike, base: ArrayLike) -> NDArray[np.float64]:
     return _rminus(target, base, 7, True)
+
+
+def split_se3_rplus(base: ArrayLike, delta: ArrayLike) -> NDArray[np.float64]:
+    base, delta = _as_f64_c_array(base), _as_f64_c_array(delta)
+    if base.shape[-1:] != (7,) or delta.shape != base.shape[:-1] + (6,):
+        raise DomainError("expected matching poses (..., 7) and deltas (..., 6)")
+    rotation = so3_rplus(base[..., :4], delta[..., 3:])
+    with np.errstate(over="ignore", invalid="ignore"):
+        translation = base[..., 4:] + delta[..., :3]
+    if not np.isfinite(translation).all():
+        raise NumericalOverflowError("Non-finite split translation")
+    return np.concatenate((rotation, translation), axis=-1)

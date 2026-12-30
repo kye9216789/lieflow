@@ -359,3 +359,28 @@ def test_log_scale():
     grad = jax.jit(jax.grad(lambda q, weight: lf.so3_log(q).sum() * weight))
     for scale in [1e-200, 1e200] if X64 else [1e-30, 1e30]:
         compare(grad(a * scale, scale), grad(a, 1.0))
+
+
+def test_ffi_contract(tmp_path):
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[2] / "crates/lieflow-cuda/tests/ffi_contract.c"
+    )
+    binary = tmp_path / "ffi_contract"
+    subprocess.run(
+        [
+            "cc",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Wconversion",
+            "-pedantic",
+            "-Werror",
+            str(source),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+    )
+    subprocess.run([str(binary)], check=True)

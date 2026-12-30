@@ -86,3 +86,29 @@ impl TwistFrame {
         }
     }
 }
+
+impl SO3Jet {
+    pub fn in_frame(mut self, frame: TwistFrame, order: usize) -> Result<Self, crate::LieError> {
+        cumulative::validate_order(order)?;
+        let mut rows = frame.so3(&self);
+        rows[order..].fill([0.; 3]);
+        if rows.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(crate::LieError::NumericalOverflow);
+        }
+        [self.vel, self.acc, self.jerk] = rows;
+        Ok(self)
+    }
+}
+
+impl SE3Jet {
+    pub fn in_frame(mut self, frame: TwistFrame, order: usize) -> Result<Self, crate::LieError> {
+        cumulative::validate_order(order)?;
+        let mut rows = frame.se3(&self);
+        rows[order..].fill([0.; 6]);
+        if rows.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(crate::LieError::NumericalOverflow);
+        }
+        [self.vel, self.acc, self.jerk] = rows;
+        Ok(self)
+    }
+}

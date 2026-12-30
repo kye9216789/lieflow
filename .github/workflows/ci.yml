@@ -126,6 +126,7 @@ jobs:
           for mode in 0 1; do
             run_suite "/tmp/pytest-g4-${mode}.xml" env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64="$mode" pytest tests/python/test_g4.py
             run_suite "/tmp/pytest-g6-${mode}.xml" env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64="$mode" pytest tests/python/test_g6.py
+            run_suite "/tmp/pytest-g7-${mode}.xml" env PYTHONSAFEPATH=1 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_ENABLE_X64="$mode" pytest tests/python/test_g7.py
           done
 
   cuda-tests:

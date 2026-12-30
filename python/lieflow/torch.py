@@ -190,6 +190,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
         delta_ctrl: torch.Tensor,
         params: torch.Tensor,
         max_order: int,
+        left: bool,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         _validate_torch_dtype(delta_ctrl, "delta_ctrl")
         _validate_torch_dtype(params, "params")
@@ -202,6 +203,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
             _to_c_f64(delta_ctrl),
             _to_c_f64(params),
             int(max_order),
+            left=left,
         )
         return (
             _from_f64(rot, out_dtype, out_device),
@@ -213,7 +215,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
 
     @staticmethod
     def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
-        degree, knots, base_ctrl_qt, delta_ctrl, params, max_order = inputs
+        degree, knots, base_ctrl_qt, delta_ctrl, params, max_order, ctx.left = inputs
         ctx.degree = int(degree)
         ctx.max_order = int(max_order)
         ctx.out_dtype = torch.promote_types(delta_ctrl.dtype, params.dtype)
@@ -237,6 +239,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
         Optional[torch.Tensor],
         Optional[torch.Tensor],
         None,
+        None,
     ]:
         if torch.is_grad_enabled():
             raise NotImplementedError(
@@ -255,6 +258,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
             _opt_to_c_f64(bar_vel),
             _opt_to_c_f64(bar_acc),
             _opt_to_c_f64(bar_jerk),
+            left=ctx.left,
         )
         grad_delta = (
             _from_f64(bar_delta_np, delta_ctrl.dtype, delta_ctrl.device)
@@ -266,7 +270,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
             if ctx.needs_input_grad[4]
             else None
         )
-        return (None, None, None, grad_delta, grad_params, None)
+        return (None, None, None, grad_delta, grad_params, None, None)
 
     @staticmethod
     def jvp(
@@ -277,6 +281,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
         d_delta_ctrl: Optional[torch.Tensor],
         d_params: Optional[torch.Tensor],
         _d_max_order: Any,
+        _d_left: Any,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         knots, base_ctrl_qt, delta_ctrl, params = ctx.saved_tensors
         d_rot, d_trans, d_vel, d_acc, d_jerk = _core.jvp_se3_jets_from_tangent(
@@ -288,6 +293,7 @@ class _SE3JetsFromTangent(torch.autograd.Function):
             ctx.max_order,
             _opt_to_c_f64(d_delta_ctrl),
             _opt_to_c_f64(d_params),
+            left=ctx.left,
         )
         return (
             _from_f64(d_rot, ctx.out_dtype, ctx.out_device),
@@ -945,7 +951,7 @@ def _evaluate(p, k, b, d, u, order, width, return_status=False, left=False):
             d[i],
             u[i],
             order,
-            *((left,) if width == 3 else ()),
+            left,
         )
         for i in range(batch)
     ]
@@ -987,7 +993,7 @@ def eval_so3_jets(
     max_order: int = 3,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     frame: jets.Frame = "body",
     return_status: bool = False,
 ):
@@ -1030,6 +1036,7 @@ def eval_se3_jets(
     max_order: int = 3,
     *,
     s_query=None,
+    side: str = "right",
     frame: jets.Frame = "body",
     return_status: bool = False,
 ):
@@ -1039,6 +1046,8 @@ def eval_se3_jets(
         params = s_query
     if params is None:
         raise TypeError("Missing query array")
+    if side not in ("left", "right"):
+        raise ValueError("side must be left or right")
     values = _evaluate(
         int(degree),
         knots,
@@ -1047,6 +1056,7 @@ def eval_se3_jets(
         params,
         int(max_order),
         6,
+        left=side == "left",
         return_status=return_status,
     )
 
@@ -1073,7 +1083,7 @@ def split_se3_eval_jets(
     max_order=3,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     frame: jets.Frame = "body",
     return_status=False,
 ):
@@ -1201,6 +1211,7 @@ def chronopath_se3_jets(
     params=None,
     *,
     s_query=None,
+    side: str = "right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
@@ -1214,7 +1225,7 @@ def chronopath_se3_jets(
         raise TypeError("Missing query array")
     return _chronopath(
         eval_se3_jets,
-        None,
+        side,
         degree,
         knots,
         base_ctrl_qt,
@@ -1235,7 +1246,7 @@ def chronopath_split_se3_jets(
     params=None,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
@@ -1323,6 +1334,8 @@ def _log_map(target, width, base=None):
 def split_se3_rminus(target, base):
     if target.shape[-1:] != (7,) or base.shape[-1:] != (7,):
         raise ValueError("Expected seven pose coordinates")
+    if target.device != base.device:
+        raise ValueError("Invalid base pose")
     dp = _real(target)[..., 4:] - _real(base)[..., 4:]
     return torch.cat((dp, so3_rminus(target[..., :4], base[..., :4])), -1)
 

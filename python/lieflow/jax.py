@@ -346,7 +346,7 @@ def eval_so3_jets(
     max_order: int = 3,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     frame: jets.Frame = "body",
 ) -> SO3Jets3:
     if s_query is not None:
@@ -399,7 +399,7 @@ def eval_se3_jets(
     max_order: int = 3,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     frame: jets.Frame = "body",
 ) -> SE3Jets3:
     if s_query is not None:
@@ -513,7 +513,7 @@ def split_se3_eval_jets(
     max_order=3,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     frame: jets.Frame = "body",
 ):
     if s_query is not None:
@@ -626,7 +626,7 @@ def chronopath_se3_jets(
     params=None,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",
@@ -659,7 +659,7 @@ def chronopath_split_se3_jets(
     params=None,
     *,
     s_query=None,
-    side="right",
+    side: str = "right",
     return_jerk=False,
     return_quat=False,
     frame: jets.Frame = "body",

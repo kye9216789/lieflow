@@ -7,6 +7,21 @@ use crate::convert::{
     snapshot_slice, try_with_capacity, vec_to_pyarray2,
 };
 
+fn check_pins(missing: bool, start: usize, end: usize) -> PyResult<()> {
+    if missing && (start > 1 || end > 1) {
+        return Err(crate::convert::domain_err("pin_start > 1 or pin_end > 1 requires explicit initial_ctrl to define pinned boundary derivatives; omit initial_ctrl only for pin_start <= 1 and pin_end <= 1"));
+    }
+    Ok(())
+}
+
+fn restore_pins(ctrl: &mut [f64], source: &[f64], width: usize, start: usize, end: usize) {
+    let first = start * width;
+    let last = end * width;
+    let offset = ctrl.len() - last;
+    ctrl[..first].copy_from_slice(&source[..first]);
+    ctrl[offset..].copy_from_slice(&source[source.len() - last..]);
+}
+
 type FitPyOut<'py> = (Bound<'py, PyArray2<f64>>, usize, f64, f64, f64, f64, bool);
 
 struct FitBuffers {
@@ -59,6 +74,7 @@ pub fn fit_so3_lsq<'py>(
     let params_owned = snapshot_slice(as_c_slice_1d(&params, "params")?).map_err(lie_err_to_py)?;
     let (_m_targets, targets_slice) = as_c_slice_2d(&target_poses, 4, "target_poses")?;
     let targets_owned = snapshot_slice(targets_slice).map_err(lie_err_to_py)?;
+    check_pins(initial_ctrl.is_none(), pin_start, pin_end)?;
     let init_owned = match initial_ctrl {
         Some(ref arr) => {
             let (_n_init, slice) = as_c_slice_2d(arr, 4, "initial_ctrl")?;
@@ -107,17 +123,13 @@ pub fn fit_so3_lsq<'py>(
             for pose in res.spline.control_poses() {
                 ctrl_flat.extend_from_slice(&pose.quaternion());
             }
-            if let Some(init_flat) = init_owned.as_deref() {
-                let start_elems = pin_start * 4;
-                if start_elems > 0 {
-                    ctrl_flat[..start_elems].copy_from_slice(&init_flat[..start_elems]);
-                }
-                let end_elems = pin_end * 4;
-                if end_elems > 0 {
-                    ctrl_flat[total_elems - end_elems..total_elems]
-                        .copy_from_slice(&init_flat[total_elems - end_elems..total_elems]);
-                }
-            }
+            restore_pins(
+                &mut ctrl_flat,
+                init_owned.as_deref().unwrap_or(&targets_owned),
+                4,
+                pin_start,
+                pin_end,
+            );
             Ok(FitBuffers {
                 ctrl_flat,
                 n_ctrl,
@@ -182,6 +194,7 @@ pub fn fit_se3_lsq<'py>(
     let params_owned = snapshot_slice(as_c_slice_1d(&params, "params")?).map_err(lie_err_to_py)?;
     let (_m_targets, targets_slice) = as_c_slice_2d(&target_poses, 7, "target_poses")?;
     let targets_owned = snapshot_slice(targets_slice).map_err(lie_err_to_py)?;
+    check_pins(initial_ctrl.is_none(), pin_start, pin_end)?;
     let init_owned = match initial_ctrl {
         Some(ref arr) => {
             let (_n_init, slice) = as_c_slice_2d(arr, 7, "initial_ctrl")?;
@@ -257,17 +270,13 @@ pub fn fit_se3_lsq<'py>(
                 ctrl_flat.extend_from_slice(&pose.rotation().quaternion());
                 ctrl_flat.extend_from_slice(&pose.translation());
             }
-            if let Some(init_flat) = init_owned.as_deref() {
-                let start_elems = pin_start * 7;
-                if start_elems > 0 {
-                    ctrl_flat[..start_elems].copy_from_slice(&init_flat[..start_elems]);
-                }
-                let end_elems = pin_end * 7;
-                if end_elems > 0 {
-                    ctrl_flat[total_elems - end_elems..total_elems]
-                        .copy_from_slice(&init_flat[total_elems - end_elems..total_elems]);
-                }
-            }
+            restore_pins(
+                &mut ctrl_flat,
+                init_owned.as_deref().unwrap_or(&targets_owned),
+                7,
+                pin_start,
+                pin_end,
+            );
             Ok(FitBuffers {
                 ctrl_flat,
                 n_ctrl,
@@ -327,6 +336,7 @@ pub fn fit_batch(
     };
     let (b, data) = as_c_slice_3d(&poses, u.len(), width, "poses")?;
     let data = snapshot(data)?;
+    check_pins(initial.is_none(), pin_start, pin_end)?;
     let init = if let Some(a) = initial {
         let (count, x) = as_c_slice_3d(&a, n, width, "init_ctrl")?;
         if count != b {
@@ -374,15 +384,14 @@ pub fn fit_batch(
                     for pose in fit.spline.control_poses() {
                         ($encode)(&mut ctrl, pose);
                     }
-                    if let Some(raw) = &init {
-                        let end = ctrl.len();
-                        for range in [
-                            offset..offset + pin_start * width,
-                            end - pin_end * width..end,
-                        ] {
-                            ctrl[range.clone()].copy_from_slice(&raw[range]);
-                        }
-                    }
+                    let source = if let Some(raw) = &init {
+                        &raw[offset..ctrl.len()]
+                    } else {
+                        let stride = u.len() * width;
+                        let begin = flags.len() * stride;
+                        &data[begin..begin + stride]
+                    };
+                    restore_pins(&mut ctrl[offset..], source, width, pin_start, pin_end);
                     flags.push(fit.converged);
                     steps.push(
                         i64::try_from(fit.iterations)

@@ -99,7 +99,7 @@ static Buffer *buffer(List l, int i) {
 }
 
 static int shape(Buffer *b, Buffer *x, int dtype, int a, int w) {
-  int lead = x->rank - 2;
+  int lead = (int)x->rank - 2;
   if (!b || b->dtype != dtype || b->rank != lead + 1 + (a >= 0))
     return 0;
   int empty = 0;
@@ -128,6 +128,28 @@ static int attribute(Attrs a, int i, const char *key) {
   return value;
 }
 
+static int disjoint(Buffer *a, Buffer *b) {
+  Buffer *pair[] = {a, b};
+  uintptr_t start[2], end[2];
+  for (int i = 0; i < 2; ++i) {
+    Buffer *v = pair[i];
+    uintptr_t bytes = v->dtype == 12 ? 8u : 4u;
+    for (int j = 0; j < v->rank; ++j) {
+      uintptr_t dim = (uintptr_t)v->dims[j];
+      if (!dim)
+        return 1;
+      if (bytes > UINTPTR_MAX / dim)
+        return 0;
+      bytes *= dim;
+    }
+    start[i] = (uintptr_t)v->data;
+    if (start[i] > UINTPTR_MAX - bytes)
+      return 0;
+    end[i] = start[i] + bytes;
+  }
+  return end[0] <= start[1] || end[1] <= start[0];
+}
+
 #define REQUIRE(test)                                                          \
   do {                                                                         \
     if (!(test))                                                               \
@@ -140,21 +162,33 @@ static Error *handle(Frame *f, int kind, int back) {
   const Api *api = f->api;
   REQUIRE(api->size >= sizeof(Api) && api->version.size >= sizeof(Version) &&
           api->version.major == 0 && api->version.minor >= 3);
-  if (f->ext) {
-    Extension *e = f->ext;
+  for (Extension *e = f->ext; e; e = e->next) {
+    REQUIRE(e->size >= offsetof(Extension, meta));
+    if (e->type != 1)
+      continue;
     REQUIRE(e->size >= sizeof(Extension) && e->type == 1 && e->meta &&
             e->meta->size >= offsetof(Metadata, traits) + 4);
     e->meta->version = (Version){sizeof(Version), NULL, 0, 3};
     e->meta->traits = 1;
     return NULL;
   }
-  REQUIRE(f->size >= sizeof(Frame) && f->stage >= 0 && f->stage <= 4);
-  if (f->stage < 2)
+  REQUIRE(f->size >= sizeof(Frame));
+  enum { INSTANTIATE, PREPARE, INITIALIZE, EXECUTE, RECORD };
+  switch (f->stage) {
+  case INSTANTIATE:
+  case PREPARE:
     return NULL;
+  case INITIALIZE:
+  case EXECUTE:
+  case RECORD:
+    break;
+  default:
+    return error(f, 3, "unknown lieflow FFI execution stage");
+  }
   char msg[4096] = {0};
   int c[10] = {0};
   uintptr_t ptr[11] = {0};
-  if (f->stage == 2)
+  if (f->stage == INITIALIZE)
     return lf_launch(-1, 0, c, ptr, atomic_load(&source), "", msg)
                ? error(f, 13, msg)
                : NULL;
@@ -164,7 +198,7 @@ static Error *handle(Frame *f, int kind, int back) {
   int base = group ? attribute(a, 0, "has_base") : !r3;
   int p = group ? 0 : attribute(a, 0, "degree"),
       order = group ? 0 : attribute(a, 1, "max_order");
-  int d = attribute(a, a.count - 1, "width");
+  int d = attribute(a, (int)a.count - 1, "width");
   REQUIRE((base == 0 || base == 1) && (d == 3 || d == 6) && (!r3 || d == 3));
   REQUIRE(group || (p >= 1 && p <= 8 && order >= 0 && order <= 3));
   List in = f->args, out = f->rets;
@@ -177,10 +211,12 @@ static Error *handle(Frame *f, int kind, int back) {
   for (int i = 0; i < x->rank - 2; i++) {
     int64_t v = x->dims[i];
     REQUIRE(v >= 0 && v <= INT32_MAX && (!v || b <= INT32_MAX / v));
-    b *= v;
+    b *= (int)v;
   }
-  int64_t n = x->dims[x->rank - 2];
-  REQUIRE(n >= 0 && n <= INT32_MAX / 64 && (!n || b <= INT32_MAX / 64 / n) &&
+  int64_t count = x->dims[x->rank - 2];
+  REQUIRE(count >= 0 && count <= INT32_MAX / 64);
+  int n = (int)count;
+  REQUIRE((!n || b <= INT32_MAX / 64 / n) &&
           (group || n > p));
   int i = 0, j = 0, m = 0;
 #define TAKE(list, index, slot, type, rows, cols)                              \
@@ -199,7 +235,7 @@ static Error *handle(Frame *f, int kind, int back) {
     REQUIRE(u);
     int64_t q = u->dims[u->rank - 1];
     REQUIRE(q >= 0 && q <= INT32_MAX / 64 && (!q || b <= INT32_MAX / 64 / q));
-    m = q;
+    m = (int)q;
     TAKE(in, i++, 3, t, -1, m);
   }
   int rows = group ? n : m, cols = group ? d + 1 - log_map : r3 ? 12 : 34;
@@ -222,6 +258,12 @@ static Error *handle(Frame *f, int kind, int back) {
   TAKE(out, j++, 10, 4, -1, group ? n : 1);
   if (!b || !n)
     return NULL;
+  for (int dst = 0; dst < j; ++dst) {
+    for (int src = 0; src < i; ++src)
+      REQUIRE(disjoint(out.items[dst], in.items[src]));
+    for (int prev = 0; prev < dst; ++prev)
+      REQUIRE(disjoint(out.items[dst], out.items[prev]));
+  }
   int config[] = {group ? 1 : b, group ? b * n : n,   m,    p,       log_map ? 1 : order,
                   r3 ? 0 : d,    5 + 2 * (kind == 1), base, t == 12, back};
   Stream stream = {sizeof(Stream), NULL, f->ctx, NULL};
@@ -253,5 +295,9 @@ void *lf_target(size_t index, const char *src) {
       lieflow_cuda_group_fwd,     lieflow_cuda_group_vjp,
       lieflow_cuda_group_log_fwd, lieflow_cuda_group_log_vjp};
   atomic_store(&source, src);
-  return index < 10 ? (void *)handlers[index] : NULL;
+  void *target = NULL;
+  _Static_assert(sizeof(target) == sizeof(handlers[0]), "pointer size");
+  if (index < 10)
+    memcpy(&target, &handlers[index], sizeof(target));
+  return target;
 }

@@ -60,3 +60,45 @@ fn independent_fit_parity() {
     check!(SplitSE3Spline, poses);
     check!(SO3Spline, rotations);
 }
+
+#[test]
+fn automatic_boundary_controls() {
+    let k = uniform_clamped_knots(3, 6).unwrap();
+    let u: Vec<_> = (0..15).map(|i| i as f64 / 14.).collect();
+    let poses: Vec<_> = u
+        .iter()
+        .map(|&t| SE3::exp(&[t, 0., 0., t, 0., 0.]).unwrap())
+        .collect();
+    let rotations: Vec<_> = poses.iter().map(SE3::rotation).collect();
+    macro_rules! check {
+        ($s:ty,$values:ident) => {
+            for (pin_start, pin_end) in [(1, 0), (0, 1), (1, 1), (2, 0), (0, 2)] {
+                let options = FitOptions {
+                    pin_start,
+                    pin_end,
+                    ..Default::default()
+                };
+                let single = <$s>::fit_lsq(3, k.clone(), &u, &$values, None, None, options);
+                let batch = <$s>::fit_lsq_batch(3, &k, &u, &$values, None, None, options);
+                if pin_start > 1 || pin_end > 1 {
+                    assert!(matches!(single, Err(lieflow_core::LieError::InvalidDomain)));
+                    assert!(matches!(batch, Err(lieflow_core::LieError::InvalidDomain)));
+                    continue;
+                }
+                for fit in [single.unwrap(), batch.unwrap().remove(0)] {
+                    assert!(fit.converged);
+                    let c = fit.spline.control_poses();
+                    if pin_start == 1 {
+                        assert_eq!(c[0], $values[0]);
+                    }
+                    if pin_end == 1 {
+                        assert_eq!(c.last(), $values.last());
+                    }
+                }
+            }
+        };
+    }
+    check!(SO3Spline, rotations);
+    check!(SE3Spline, poses);
+    check!(SplitSE3Spline, poses);
+}

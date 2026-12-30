@@ -48,6 +48,21 @@ impl SplitSE3Spline {
         let n = fit.spline.num_control_poses();
         let start = options.pin_start;
         let end = n - options.pin_end;
+        let auto;
+        let initial = if initial.is_none() && (start > 0 || end < n) {
+            let mut controls = super::solver::default_init_ctrl::<SE3, 6>(
+                degree,
+                fit.spline.knots(),
+                params,
+                targets,
+            )?;
+            controls[0] = targets[0];
+            controls[n - 1] = targets[targets.len() - 1];
+            auto = controls;
+            Some(auto.as_slice())
+        } else {
+            initial
+        };
         let free = end - start;
         let smooth = if options.smoothness_weight > 0. {
             n.saturating_sub(2)

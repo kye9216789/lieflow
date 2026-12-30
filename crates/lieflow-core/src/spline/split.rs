@@ -65,6 +65,17 @@ impl SplitSE3Spline {
         side: Side,
         ws: &mut SplineWorkspace<'_>,
     ) -> Result<SE3Jet, LieError> {
+        self.eval_jet_with_workspace_in_frame(u, order, side, super::TwistFrame::Body, ws)
+    }
+
+    pub fn eval_jet_with_workspace_in_frame(
+        &self,
+        u: f64,
+        order: usize,
+        side: Side,
+        frame: super::TwistFrame,
+        ws: &mut SplineWorkspace<'_>,
+    ) -> Result<SE3Jet, LieError> {
         let r = self.rotation.eval_jet_with_workspace(u, order, side, ws)?;
         let p = self.degree();
         let span = find_span_side(self.controls.len() - 1, p, u, self.knots(), side)?;
@@ -78,6 +89,18 @@ impl SplitSE3Spline {
             }
         }
         let [t, dt, ddt, dddt] = rows;
+        if frame == super::TwistFrame::World {
+            if rows.iter().flatten().any(|x| !x.is_finite()) {
+                return Err(LieError::NumericalOverflow);
+            }
+            let r = r.in_frame(frame, order)?;
+            return Ok(SE3Jet {
+                pose: SE3::from_rot_trans(r.pose, t)?,
+                vel: join(dt, r.vel),
+                acc: join(ddt, r.acc),
+                jerk: join(dddt, r.jerk),
+            });
+        }
         let inv = r.pose.inverse();
         let v = inv.act(&dt);
         let cross = SO3::lie_bracket;
@@ -100,12 +123,13 @@ impl SplitSE3Spline {
         if [t, v, a, j].iter().flatten().any(|x| !x.is_finite()) {
             return Err(LieError::NumericalOverflow);
         }
-        Ok(SE3Jet {
+        SE3Jet {
             pose: SE3::from_rot_trans(r.pose, t)?,
             vel: join(v, r.vel),
             acc: join(a, r.acc),
             jerk: join(j, r.jerk),
-        })
+        }
+        .in_frame(frame, order)
     }
     pub fn eval_jets_batch_with_workspace_into(
         &self,

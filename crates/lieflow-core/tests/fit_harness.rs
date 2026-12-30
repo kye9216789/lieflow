@@ -854,7 +854,7 @@ fn fit_adversarial_and_error_cases() {
             None,
             None,
             FitOptions {
-                pin_start: 1,
+                pin_start: 2,
                 ..FitOptions::default()
             }
         ),

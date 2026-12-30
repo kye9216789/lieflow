@@ -40,3 +40,11 @@ pub struct SE3JetCotangent {
     pub acc: [f64; 6],
     pub jerk: [f64; 6],
 }
+
+fn reserved<T>(capacity: usize) -> Result<Vec<T>, crate::LieError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(capacity)
+        .map_err(|_| crate::LieError::NumericalOverflow)?;
+    Ok(values)
+}

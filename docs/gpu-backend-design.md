@@ -117,7 +117,7 @@ Replace `jax.pure_callback(..., vmap_method="sequential")` in `python/lieflow/ja
 | `rot` / `trans` | `[B, M, 3, 3]` / — | `[B, M, 3, 3]` / `[B, M, 3]` | `f32` / `f64` | Forward pose matrices and translations |
 | `vel`, `acc`, `jerk` | `[B, M, 3]` each | `[B, M, 6]` each | `f32` / `f64` | Right-trivialized body-frame geometric derivatives |
 | `bar_ctrl` / `bar_u` | `[B, N, 3]` / `[B, M]` | `[B, N, 6]` / `[B, M]` | `f32` / `f64` | Reverse-mode cotangents after $J_r(\delta)^\top$ pullback |
-| `status` (optional) | `[1]` | `[1]` | `uint32` (`int32` view) | Aligned 32-bit `atomicOr` coarse flags (`0x01` non-finite, `0x02` out-of-domain, `0x04` $2\pi k$ pole) |
+| `status` (optional) | `[1]` | `[1]` | `uint32` (`int32` view) | Aligned 32-bit `atomicOr` coarse flags (`0x01` non-finite, `0x02` out-of-domain, `0x04` $2\pi k$ pole or non-finite/overflow detection) |
 
 `status` is zeroed on-stream before every eager launch or CUDA Graph replay (`cuMemsetD32Async` / `status.zero_()`). It intentionally reports only coarse error categories without host sync; callers needing exact per-sample `LieError` details (offending angle, span, or index) replay the flagged batch on `lieflow-core` CPU outside the graph region.
 

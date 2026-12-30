@@ -93,7 +93,7 @@ data, indices, indptr, nrows, ncols = spline.jet_jacobian_csr(u, order=2)
 
 ### Batch fitting and differentiable controls
 
-All three spline classes expose `fit_lsq_batch(poses, params, knots, degree, init_ctrl=None, weights=None, ...)`. Samples have shape `[B,M,4]` for SO3 or `[B,M,7]` for SE3 and SplitSE3. Supply `[B,N,D]` initial controls when pinning endpoints. Weights may be shared `[M]` or independent `[B,M]`. The result contains contiguous float64 controls, one read-only knot vector and per-fit convergence, iteration, cost and gradient arrays. Rust takes flattened chunks in batch order with the same shared parameters. Enable `diff,linalg` for fitting and `parallel` for Rayon.
+All three spline classes expose `fit_lsq_batch(poses, params, knots, degree, init_ctrl=None, weights=None, ...)`. Samples have shape `[B,M,4]` for SO3 or `[B,M,7]` for SE3 and SplitSE3. With no initial controls, `pin_start=1` and `pin_end=1` independently pin the first and last sample rows in input order. The same rule applies to `fit_lsq`. Pinning more than one control at either boundary requires explicit initial controls (`[B,N,D]` for batches). Weights may be shared `[M]` or independent `[B,M]`. The result contains contiguous float64 controls, one read-only knot vector and per-fit convergence, iteration, cost and gradient arrays. Rust takes flattened chunks in batch order with the same shared parameters. Enable `diff,linalg` for fitting and `parallel` for Rayon.
 
 ```python
 from lieflow import SE3Spline
@@ -205,7 +205,7 @@ vertical_speed = sample.vel[:, 2]
 
 The default `body` frame uses body twists. The `world` frame gives Cartesian velocity and world angular velocity. The `spatial` frame gives the spatial twist, whose linear part is Cartesian velocity minus the cross product of world angular velocity and position. Acceleration and jerk differentiate the chosen velocity. All evaluators keep their original tuple lengths and zero-fill unused derivative slots.
 
-PyTorch and JAX expose `split_se3_eval_jets` and `chronopath_split_se3_jets`. Use `side="left"` to take left limits at interior knots. ChronoPath results expose `rot`, `trans`, `xi_s`, `xi_ss`, and optionally `xi_sss` and `pose_quat`. Positional unpacking still works. JAX distinguishes named tuples from plain tuples in pytrees. For a pullback obtained from `values, pullback = jax.vjp(fn, ...)`, pass `pullback(type(values)(*cotangents))`.
+PyTorch and JAX expose `se3_eval_jets`, `split_se3_eval_jets`, `chronopath_se3_jets` and `chronopath_split_se3_jets`. These default to `side="right"`. Use `side="left"` to take left limits at interior knots. ChronoPath results expose `rot`, `trans`, `xi_s`, `xi_ss`, and optionally `xi_sss` and `pose_quat`. Positional unpacking still works. JAX distinguishes named tuples from plain tuples in pytrees. For a pullback obtained from `values, pullback = jax.vjp(fn, ...)`, pass `pullback(type(values)(*cotangents))`.
 
 ## Benchmarks (Apple M1 Pro, `criterion 0.8.2`)
 

@@ -51,6 +51,18 @@ fn public_api_exports_match_snapshot() {
 
 #[test]
 fn public_method_signatures_are_stable() {
+    use lieflow_core::{SplitSE3Spline, TwistFrame};
+    let _: fn(SO3Jet, TwistFrame, usize) -> Result<SO3Jet, LieError> = SO3Jet::in_frame;
+    let _: fn(SE3Jet, TwistFrame, usize) -> Result<SE3Jet, LieError> = SE3Jet::in_frame;
+    type SplitFrameEval = fn(
+        &SplitSE3Spline,
+        f64,
+        usize,
+        Side,
+        TwistFrame,
+        &mut SplineWorkspace<'_>,
+    ) -> Result<SE3Jet, LieError>;
+    let _: SplitFrameEval = SplitSE3Spline::eval_jet_with_workspace_in_frame;
     let _: fn() -> SO3 = SO3::identity;
     let _: fn(f64, f64, f64, f64) -> Result<SO3, LieError> = SO3::from_quaternion;
     let _: fn(&Mat3) -> Result<SO3, LieError> = SO3::from_matrix;

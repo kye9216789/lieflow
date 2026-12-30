@@ -109,6 +109,9 @@ macro_rules! batch_fit {
                     return Err(LieError::InvalidDomain);
                 }
                 let b = targets.len() / m;
+                if b == 0 && initial.is_none() && (options.pin_start != 0 || options.pin_end != 0) {
+                    return Err(LieError::InvalidDomain);
+                }
                 let n = knots.len().saturating_sub(degree).saturating_sub(1);
                 let shared = weights.filter(|w| w.len() == m);
                 solver::validate_fit_inputs(

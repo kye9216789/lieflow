@@ -287,3 +287,11 @@ fn near_pi_and_small_angle_adjoint_inner_product() {
         }
     }
 }
+
+#[test]
+fn oversized_csr_capacity_is_fallible() {
+    assert_eq!(
+        super::reserved::<f64>(usize::MAX),
+        Err(crate::LieError::NumericalOverflow)
+    );
+}
